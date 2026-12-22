@@ -341,6 +341,10 @@ def test_vps(root, env):
     assert "ListenPort = 51900" in script and "AllowedIPs = 10.10.10.2/32" in script
     assert "198-51-100-20.sslip.io {" in script and "reverse_proxy 10.10.10.2:1337" in script
     assert "@hash path */PasswordHash" in script
+    # Ubuntu 26.04 sperrt per AppArmor eigene Skripte in wg-quick: Weiterleitungen als eigener Dienst
+    assert "PostUp =" not in script and "ExecStart=/etc/wireguard/gs-forward.sh up" in script
+    assert "WantedBy=wg-quick@wg0.service" in script and "systemctl restart gs-forward" in script
+    assert "swapon /swapfile" in script
     rules = [ln for ln in read(root, "generated", "vps", "gs-forward.sh").splitlines()
              if not ln.lstrip().startswith("#") or ln.startswith("#!")]
     assert "\n".join(rules[1:]) in script, "Weiterleitungs-Skript ohne Kommentare im Befehl"

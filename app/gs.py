@@ -599,10 +599,9 @@ def gen_vps_rules(cfg, games):
         pub = f"PUB={gw['vps_public_if']}"
     out = [
         "#!/bin/sh",
-        "# generiert aus games.yml (gameserver-stack). Auf dem VPS als /etc/wireguard/gs-forward.sh ablegen",
-        "# und in /etc/wireguard/wg0.conf unter [Interface] eintragen:",
-        "#   PostUp = /etc/wireguard/gs-forward.sh up",
-        "#   PostDown = /etc/wireguard/gs-forward.sh down",
+        "# generiert aus games.yml (gameserver-stack). Auf dem VPS als /etc/wireguard/gs-forward.sh ablegen.",
+        "# Gestartet wird es von gs-forward.service nach wg-quick@wg0 (das legt der Befehl aus dem Dashboard",
+        "# an). PostUp in wg0.conf geht unter Ubuntu ab 26.04 nicht, AppArmor verbietet wg-quick eigene Skripte.",
         f"# Der Peer-Eintrag des Unraid-Clients braucht: AllowedIPs = {gw['tunnel_ip']}/32",
         "# Nach einer Änderung die neue Datei hierher kopieren und '/etc/wireguard/gs-forward.sh up'",
         "# ausführen. Das lädt die Regeln neu, der Tunnel bleibt dabei stehen.",

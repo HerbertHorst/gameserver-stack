@@ -148,14 +148,33 @@ def server_conf(private_key, vps_tunnel_ip, port, client_public_key, tunnel_ip):
         f"Address = {vps_tunnel_ip}/32",
         f"ListenPort = {port}",
         f"PrivateKey = {private_key}",
-        "PostUp = /etc/wireguard/gs-forward.sh up",
-        "PostDown = /etc/wireguard/gs-forward.sh down",
+        "# Die Weiterleitungen startet gs-forward.service, nicht PostUp: Ubuntu sperrt per AppArmor,",
+        "# was wg-quick an eigenen Skripten aufrufen darf.",
         "",
         "[Peer]",
         "# Unraid (gameserver-stack)",
         f"PublicKey = {client_public_key}",
         f"AllowedIPs = {tunnel_ip}/32",
     ]) + "\n"
+
+
+FORWARD_UNIT = "\n".join([
+    MARK,
+    "[Unit]",
+    "Description=gameserver-stack: Weiterleitungen in den WireGuard-Tunnel",
+    "Requires=wg-quick@wg0.service",
+    "After=wg-quick@wg0.service",
+    "PartOf=wg-quick@wg0.service",
+    "",
+    "[Service]",
+    "Type=oneshot",
+    "RemainAfterExit=yes",
+    "ExecStart=/etc/wireguard/gs-forward.sh up",
+    "ExecStop=/etc/wireguard/gs-forward.sh down",
+    "",
+    "[Install]",
+    "WantedBy=wg-quick@wg0.service",
+]) + "\n"
 
 
 def caddyfile(domain, tunnel_ip):
@@ -206,10 +225,22 @@ main() {
   echo "== $(date)" >>"$LOG"
 
   say "1/4 Pakete installieren"
+  # Kleine VPS (unter 1 GB RAM, ohne Swap) werden bei apt sonst quälend langsam.
+  if [ -z "$(swapon --noheadings 2>/dev/null)" ] && [ "$(awk '/MemTotal/ {print $2}' /proc/meminfo)" -lt 1000000 ] \
+     && [ ! -e /swapfile ] && [ "$(df -Pk / | awk 'NR==2 {print $4}')" -gt 3000000 ]; then
+    echo "Wenig Arbeitsspeicher: lege 1 GB Auslagerungsdatei /swapfile an"
+    if (fallocate -l 1G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1024) >>"$LOG" 2>&1 \
+       && chmod 600 /swapfile && run mkswap /swapfile && run swapon /swapfile; then
+      grep -qs '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >>/etc/fstab
+    else
+      rm -f /swapfile
+    fi
+  fi
   run "${apt[@]}" update || fail "apt-get update fehlgeschlagen"
   run "${apt[@]}" install wireguard-tools iptables curl ${DOMAIN:+"caddy"} || fail "Installation fehlgeschlagen"
 
   say "2/4 WireGuard und Weiterleitungen"
+  run systemctl stop gs-forward
   if ip link show wg0 >/dev/null 2>&1; then run systemctl stop wg-quick@wg0; run wg-quick down wg0; fi
   install -d -m 700 /etc/wireguard
   bak /etc/wireguard/wg0.conf
@@ -221,14 +252,18 @@ main() {
 @@WGCONF@@GS_EOF_WG
   umask 022
   chmod 700 /etc/wireguard/gs-forward.sh
+  cat >/etc/systemd/system/gs-forward.service <<'GS_EOF_UNIT'
+@@UNIT@@GS_EOF_UNIT
+  run systemctl daemon-reload
   echo 'net.ipv4.ip_forward = 1' >/etc/sysctl.d/99-gameserver-stack.conf
   run sysctl -p /etc/sysctl.d/99-gameserver-stack.conf
   if ufw status 2>/dev/null | grep -q 'Status: active'; then
     run ufw allow "$PORT/udp"
     if [ -n "$DOMAIN" ]; then run ufw allow 80/tcp; run ufw allow 443/tcp; fi
   fi
-  run systemctl enable wg-quick@wg0
+  run systemctl enable wg-quick@wg0 gs-forward
   run systemctl restart wg-quick@wg0 || fail "WireGuard startet nicht (journalctl -u wg-quick@wg0)"
+  run systemctl restart gs-forward || fail "Weiterleitungen starten nicht (journalctl -u gs-forward)"
 
   say "3/4 Warte auf Unraid (bis zu 2 Minuten)"
   end=$((SECONDS + 120))
@@ -298,7 +333,7 @@ def setup_script(*, forward_sh, wg_conf, port, domain, tunnel_ip, firewall):
     lines = [line for line in forward_sh.splitlines(keepends=True) if not re.match(r"\s*#(?!!)", line)]
     forward_sh = "".join(lines[:1] + [MARK + "\n"] + lines[1:])
     rep = {"@@PORT@@": str(port), "@@DOMAIN@@": domain,
-           "@@FORWARD@@": forward_sh, "@@WGCONF@@": wg_conf,
+           "@@FORWARD@@": forward_sh, "@@WGCONF@@": wg_conf, "@@UNIT@@": FORWARD_UNIT,
            "@@CADDY@@": caddyfile(domain, tunnel_ip) if domain else "",
            "@@FIREWALL@@": firewall.rstrip("\n") + "\n"}
     return re.sub(r"@@[A-Z]+@@", lambda m: rep[m.group(0)], SETUP_TEMPLATE)
