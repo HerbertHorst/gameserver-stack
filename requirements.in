@@ -2,4 +2,4 @@ pyyaml==6.0.3
 ruamel.yaml==0.18.17
 docker==7.1.0
 python-a2s==1.4.1
-argon2-cffi==23.1.0
+argon2-cffi==25.1.0
