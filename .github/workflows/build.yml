@@ -1,0 +1,126 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+      - run: pip install --require-hashes -r requirements.txt
+      - name: Tests (Generator, Benutzer, Watcher-Logik, game.sh)
+        run: python tests/test_generate.py
+      - name: Skript-Syntax und shellcheck
+        run: |
+          for f in bin/* install.sh; do bash -n "$f"; done
+          shellcheck bin/* install.sh
+      - name: Unraid-Template ist gültiges XML
+        run: python -c "import xml.dom.minidom; xml.dom.minidom.parse('unraid/gameserver-stack.xml')"
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
+            type=edge,branch=main
+            type=ref,event=pr
+      - name: Image bauen
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true
+          platforms: linux/amd64
+          tags: gs-test:ci
+          build-args: GS_VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke-Test im Image
+        run: |
+          set -e
+          docker run --rm --entrypoint docker gs-test:ci --version
+          docker run --rm --entrypoint /opt/gs/venv/bin/python gs-test:ci -c "import yaml, ruamel.yaml, docker, a2s, argon2; print('Python-Pakete ok')"
+          docker run --rm --entrypoint docker gs-test:ci compose version
+          docker run --rm --entrypoint gs gs-test:ci templates
+          R=/tmp/gsroot
+          mkdir -p $R
+          docker run --rm -e STACK_ROOT=$R -e GS_NO_DOCKER=1 -v $R:$R --entrypoint bash gs-test:ci -c '
+            set -e
+            cp /opt/gs/games.example.yml $STACK_ROOT/games.yml
+            gs add-game ark arkse
+            grep -qx "MEM_LIMIT=16g" $STACK_ROOT/stacks/ark/.env
+            gs add-game mc minecraft --ram 8
+            grep -qx "MEM_LIMIT=8g" $STACK_ROOT/stacks/mc/.env
+            gs add-game bng beamng
+            printf "testpasswort123\ntestpasswort123\n" | gs user add Admin admins
+            gs vps-setup 203.0.113.10 51820 sslip | grep -q "203-0-113-10.sslip.io"
+            gs vps-command --script | bash -n
+            gs vps-command | grep -q "base64 -d | gunzip"
+            gs generate'
+          docker run -d --name ot -p 1337:1337 -v $R:$R --entrypoint /usr/bin/OliveTin gs-test:ci -configdir $R/generated/dashboard
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:1337/readyz >/dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:1337/readyz
+          API=http://127.0.0.1:1337/api/olivetin.api.v1.OliveTinApiService
+          curl -fsS -c /tmp/cj -H 'Content-Type: application/json' -d '{"username":"Admin","password":"testpasswort123"}' $API/LocalUserLogin | grep -q '"success":true'
+          echo "Login ok"
+          # Live-Status: geänderte Entity-Datei muss im Dashboard ankommen
+          sudo sh -c "sed 's/Unbekannt/CI-LIVE-TEST/' $R/generated/dashboard/entities/ark.json > $R/generated/dashboard/entities/ark.json.t && mv $R/generated/dashboard/entities/ark.json.t $R/generated/dashboard/entities/ark.json"
+          ok=0
+          for i in $(seq 1 15); do
+            if curl -fsS -b /tmp/cj -H 'Content-Type: application/json' -d '{"title":"Spiele"}' $API/GetDashboard | grep -q CI-LIVE-TEST; then ok=1; break; fi
+            sleep 1
+          done
+          [ $ok = 1 ] || { echo "Live-Status kommt nicht im Dashboard an"; exit 1; }
+          echo "Live-Status ok"
+          curl -fsS -b /tmp/cj -H 'Content-Type: application/json' -d '{"title":"Spiele"}' $API/GetDashboard | grep -q 'Spieler freischalten'
+          echo "Minecraft-Knöpfe ok"
+          curl -fsS -b /tmp/cj -H 'Content-Type: application/json' -d '{"title":"Spiele"}' $API/GetDashboard | grep -q 'Alle Einstellungen · BeamNG'
+          echo "Einstellungs-Formulare ok"
+          curl -fsS -b /tmp/cj -H 'Content-Type: application/json' -d '{"title":"Verwaltung"}' $API/GetDashboard | grep -q 'Neuen Server anlegen'
+          curl -fsS -b /tmp/cj -H 'Content-Type: application/json' -d '{"title":"Verwaltung"}' $API/GetDashboard | grep -q 'VPS verbinden'
+          curl -fsS -b /tmp/cj -H 'Content-Type: application/json' -d '{"title":"Verwaltung"}' $API/GetDashboard | grep -q 'RAM-Grenze ändern'
+          echo "VPS-Verbindung ok"
+          curl -fsS -b /tmp/cj -H 'Content-Type: application/json' -d '{}' $API/Init | tr -d ' ' | grep -q '"rootDashboards":\["Spiele","Verwaltung","Konto"\]'
+          echo "Reiter ok"
+          echo "---- OliveTin-Log ----"; docker logs ot 2>&1 | tail -40
+          if docker logs ot 2>&1 | grep -iE 'level="?(error|fatal)|panic'; then echo "OliveTin meldet Fehler"; exit 1; fi
+          docker rm -f ot
+      - name: Bei GHCR anmelden
+        if: github.event_name != 'pull_request' && steps.meta.outputs.tags != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Getestetes Image veröffentlichen
+        if: github.event_name != 'pull_request' && steps.meta.outputs.tags != ''
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -e
+          for t in $TAGS; do
+            docker tag gs-test:ci "$t"
+            docker push "$t"
+          done

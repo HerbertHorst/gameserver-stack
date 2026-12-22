@@ -1,0 +1,21 @@
+title: Garry's Mod
+ports:
+  - "{GAME_PORT}/udp"
+# TCP auf dem Spielport ist nur RCON und bleibt absichtlich zu
+query:
+  type: a2s
+  port: "{GAME_PORT}"
+port_vars:
+  GAME_PORT: 1
+info:
+  - title: Beitreten (Konsole im Spiel)
+    value: "connect {HOST}:{GAME_PORT}"
+idle_minutes: 10
+settings:
+  - key: MAP
+    title: Map
+    choices: [gm_flatgrass, gm_construct, gm_bigcity, ttt_minecraft_b5]
+  - key: MAXPLAYERS
+    title: Max. Spieler
+    role: leitung
+    choices: ["8", "12", "16", "24"]

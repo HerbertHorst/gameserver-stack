@@ -1,0 +1,955 @@
+#!/usr/bin/env python3
+"""Tests ohne Docker. Aufruf: python tests/test_generate.py"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP = os.path.join(REPO, "app", "gs.py")
+GAME_SH = os.path.join(REPO, "bin", "game.sh")
+HASH = "$argon2id$v=19$m=65536,t=4,p=6$abc$def"
+
+
+def run(env, *args, ok=True, stdin=None):
+    p = subprocess.run([sys.executable, APP, *args], env=env, capture_output=True, text=True, input=stdin)
+    if ok and p.returncode != 0:
+        raise AssertionError(f"{args} schlug fehl:\n{p.stdout}\n{p.stderr}")
+    if not ok and p.returncode == 0:
+        raise AssertionError(f"{args} hätte fehlschlagen sollen:\n{p.stdout}")
+    return p
+
+
+def read(*parts):
+    with open(os.path.join(*parts), encoding="utf-8") as f:
+        return f.read()
+
+
+def load(*parts):
+    return yaml.safe_load(read(*parts))
+
+
+def dump(data, *parts):
+    with open(os.path.join(*parts), "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, sort_keys=False)
+
+
+def expect_invalid(env, root, mutate, needle):
+    """games.yml verändern, generate muss mit needle in der Meldung scheitern; danach zurücksetzen."""
+    orig = read(root, "games.yml")
+    g = load(root, "games.yml")
+    mutate(g)
+    dump(g, root, "games.yml")
+    p = run(env, "generate", ok=False)
+    assert needle in p.stderr, f"erwartet '{needle}', bekommen: {p.stderr}"
+    with open(os.path.join(root, "games.yml"), "w", encoding="utf-8") as f:
+        f.write(orig)
+
+
+def test_generator(root, env):
+    shutil.copy(os.path.join(REPO, "games.example.yml"), os.path.join(root, "games.yml"))
+    with open(os.path.join(root, "games.yml"), "a", encoding="utf-8") as f:
+        f.write("# Kommentar am Ende bleibt erhalten\n")
+    for name, tpl in (("ark", "arkse"), ("gmod", "garrysmod"), ("forest", "theforest"), ("asa", "asa")):
+        p = run(env, "add-game", name, tpl)
+        if name == "ark":
+            assert "Zufällig erzeugt: SRV_ADMIN_PWD=" in p.stdout, p.stdout
+    # Zweiter ARK bekommt automatisch freie Ports
+    p = run(env, "add-game", "ark2", "arkse")
+    assert "7779-7780/udp, 27016/udp" in p.stdout, p.stdout
+    e2 = read(root, "stacks", "ark2", ".env")
+    assert "GAME_PORT=7779\n" in e2 and "QUERY_PORT=27016\n" in e2, e2
+    g2 = [g for g in load(root, "games.yml")["games"] if g["name"] == "ark2"][0]
+    assert g2["ports"] == ["7779-7780/udp", "27016/udp"] and g2["query"] == {"type": "a2s", "port": 27016}, g2
+    run(env, "remove-game", "ark2")
+    # Eigene Vorlage ohne port_vars: Kollision und Ports außerhalb der Bereiche, nichts bleibt liegen
+    for tname, port, needle in (("fest", "7777-7778/udp", "benutzt schon 'ark'"), ("weit", "40000/udp", "außerhalb")):
+        tdir = os.path.join(root, "custom-templates", tname)
+        os.makedirs(tdir)
+        with open(os.path.join(tdir, "game.yml"), "w") as f:
+            f.write(f"title: Test {tname}\nports: [{port}]\n")
+        with open(os.path.join(tdir, ".env"), "w") as f:
+            f.write("STACK_NAME=__NAME__\nGAME_IP=__IP__\n")
+        with open(os.path.join(tdir, "docker-compose.yml"), "w") as f:
+            f.write("services: {}\n")
+        p = run(env, "add-game", tname, tname, ok=False)
+        assert needle in p.stderr, p.stderr
+        assert not os.path.exists(os.path.join(root, "stacks", tname)), "halbfertiger Stack blieb liegen"
+        shutil.rmtree(tdir)
+    run(env, "add-game", "ark", "arkse", ok=False)
+    run(env, "add-game", "x", "gibtsnicht", ok=False)
+    run(env, "add-game", "Gross", "arkse", ok=False)
+    run(env, "add-game", "gateway", "arkse", ok=False)
+    run(env, "add-game", "../x", "arkse", ok=False)
+
+    gy = read(root, "games.yml")
+    assert "# Kommentar am Ende bleibt erhalten" in gy and "default_idle_minutes: 15" in gy, gy
+    assert "# Abfrage-Intervall" in gy, "Kommentare in games.yml müssen erhalten bleiben"
+
+    envark = read(root, "stacks", "ark", ".env")
+    assert "SERVERFILES_DIR=/mnt/cache/appdata/ark" in envark and "GAME_IP=172.30.0.10" in envark, envark
+    assert "changeme" not in envark and "__RANDOM__" not in envark
+    assert os.stat(os.path.join(root, "stacks", "ark", ".env")).st_mode & 0o777 == 0o600
+
+    # Benutzer: Großbuchstaben erlaubt, gleiche Namen in anderer Schreibweise nicht
+    run(env, "set-user", "Chefin", "admins", HASH)
+    run(env, "set-user", "freund.1", "players", HASH)
+    run(env, "set-user", "freund.1", "players", HASH.replace("def", "neu"))
+    run(env, "set-user", "chefin", "players", HASH, ok=False)
+    run(env, "set-user", "-x", "players", HASH, ok=False)
+    run(env, "set-user", "a b", "players", HASH, ok=False)
+    run(env, "set-user", "x", "root", HASH, ok=False)
+    run(env, "check-user", "Chefin", "admins")
+    run(env, "check-user", "Hein ron", "admins", ok=False)
+    users = load(root, "users.yml")["users"]
+    assert [u["username"] for u in users] == ["Chefin", "freund.1"], users
+    assert users[1]["hash"].endswith("$neu")
+    assert os.stat(os.path.join(root, "users.yml")).st_mode & 0o777 == 0o600
+    # Passwortänderung bei bestehendem Benutzer fordert Abmelden an
+    flag = json.loads(read(env["GS_DASHBOARD_DIR"], ".gs-restart"))
+    assert flag["revoke"] == ["freund.1"], flag
+
+    run(env, "generate")
+    dash = env["GS_DASHBOARD_DIR"]
+    text = read(dash, "config.yaml")
+    assert text.startswith("# gameserver-stack: generiert")
+    assert os.stat(os.path.join(dash, "config.yaml")).st_mode & 0o777 == 0o600
+    cfg = yaml.safe_load(text)
+    titles = [a["title"] for a in cfg["actions"]]
+    for t in ("Start ARK Survival Evolved", "Stop ARK Survival Evolved", "Einstellungen · ARK Survival Evolved",
+              "Alle Einstellungen · ARK Survival Evolved", "Start Garry's Mod", "Alle Einstellungen · Garry's Mod",
+              "Gateway neu starten", "Passwort ändern"):
+        assert t in titles, t
+    for a in cfg["actions"]:
+        assert "shell" not in a and isinstance(a["exec"], list), a
+    stop = next(a for a in cfg["actions"] if a["title"] == "Stop ARK Survival Evolved")
+    assert stop["acls"] == ["spiel_ark"], "Freunde müssen stoppen dürfen"
+    pw = next(a for a in cfg["actions"] if a["title"] == "Passwort ändern")
+    assert pw["acls"] == ["konto"] and [x["type"] for x in pw["arguments"]] == ["password", "password"]
+    acts = {a["title"]: a for a in cfg["actions"]}
+    assert acts["Alle Einstellungen · Garry's Mod"]["acls"] == ["leitung_gmod"]
+    # Ein Formular pro Spiel: alle Einstellungen als Felder, vorbelegt mit den aktuellen Werten
+    allark = acts["Alle Einstellungen · ARK Survival Evolved"]
+    fields = {a["name"]: a for a in allark["arguments"]}
+    assert allark["acls"] == ["leitung_ark"] and allark["exec"][1:4] == ["settings", "ark", "leitung"], allark
+    assert "MAP={{ s_map }}" in allark["exec"] and "SRV_ADMIN_PWD={{ s_srv_admin_pwd }}" in allark["exec"]
+    assert fields["s_difficulty"]["choices"][4] == {"value": "5.0", "title": "bis Level 150 (wie offiziell)"}
+    assert fields["s_srv_admin_pwd"]["type"] == "password" and "default" not in fields["s_srv_admin_pwd"]
+    assert fields["s_srv_pwd"]["type"] == "regex:[A-Za-z0-9_-]{0,32}"
+    assert fields["s_pve"] == {"name": "s_pve", "title": "Nur PvE (Spieler können sich nicht angreifen)",
+                               "type": "checkbox", "default": "0"}, fields["s_pve"]
+    assert fields["s_map_position"]["default"] == "1"
+    acls = {a["name"]: a for a in cfg["accessControlLists"]}
+    assert acls["mit_ark"]["matchUsernames"] == ["freund.1"] and "matchUsergroups" not in acls["mit_ark"], \
+        "das Spieler-Formular sehen nur reine Mitspieler, Leitung und Admins haben ihr eigenes"
+    assert acts["Neuen Server anlegen"]["acls"] == ["admins"]
+    assert {c["value"] for c in acts["Neuen Server anlegen"]["arguments"][0]["choices"]} >= {"arkse", "minecraft"}
+    assert [d["title"] for d in cfg["dashboards"]] == ["Spiele", "Verwaltung", "Konto"]
+    assert cfg["dashboards"][1]["acls"] == ["admins"]
+    placed = {c["title"] for d in cfg["dashboards"] for f in d["contents"] for c in f.get("contents", [])
+              if "title" in c}
+    assert set(acts) <= placed, f"Aktionen ohne Platz im Dashboard: {set(acts) - placed}"
+    setmap = acts["Einstellungen · ARK Survival Evolved"]
+    assert setmap["acls"] == ["mit_ark"] and setmap["exec"][1:] == ["settings", "ark", "spieler", "MAP={{ s_map }}"]
+    assert [a["name"] for a in setmap["arguments"]] == ["s_map"] and setmap["arguments"][0]["default"] == "TheIsland"
+    assert cfg["defaultPolicy"] == {"showDiagnostics": False, "showLogList": False, "showVersionNumber": False}
+    assert {u["username"] for u in cfg["authLocalUsers"]["users"]} == {"Chefin", "freund.1"}
+    assert len(cfg["entities"]) == 5
+    for g in ("ark", "gmod", "forest", "asa", "vps"):
+        assert os.path.exists(os.path.join(dash, "entities", f"{g}.json"))
+    ent = {e["name"]: e for e in cfg["entities"]}
+    assert ent["g_ark"]["acls"] == ["spiel_ark"], "Karte muss vom Spielrecht abhängen"
+    assert ent["vps"]["acls"] == ["admins"], "Befehl für den VPS enthält einen privaten Schlüssel"
+    assert os.stat(os.path.join(dash, "entities", "vps.json")).st_mode & 0o777 == 0o600
+    assert cfg["dashboards"][1]["contents"][0]["entity"] == "vps"
+
+    wcfg = json.loads(read(root, "generated", "watcher.json"))
+    assert [g["name"] for g in wcfg["games"]] == ["ark", "gmod", "forest", "asa"]
+
+    fwd = read(root, "generated", "gateway", "forward.sh")
+    assert "--dport 7777:7778 -j DNAT --to-destination 172.30.0.10" in fwd
+    assert "-s 10.10.10.1 -p tcp --dport 1337 -j DNAT --to-destination 172.30.0.3:1337" in fwd
+    assert "27020" not in fwd, "RCON darf nicht weitergeleitet werden"
+    vps = read(root, "generated", "vps", "gs-forward.sh")
+    assert "CLIENT=10.10.10.2" in vps and "s/.* dev" in vps and "-o $WG -d $CLIENT -j DROP" in vps
+    assert "-p udp --dport 7777:7799 -j DNAT" in vps and "-p tcp --dport 25565:25574 -j DNAT" in vps, vps
+    assert "7779" not in vps, "das VPS-Skript hängt nicht von einzelnen Spielen ab"
+    for script in (fwd, vps):
+        subprocess.run(["sh", "-n"], input=script, text=True, check=True)
+    core = read(root, "generated", "core.env")
+    assert f"STACK_ROOT={root}" in core and "GAMES_NETWORK=gs_games" in core
+
+    # vps-rules gibt nur aus und schreibt nichts
+    before = read(dash, "config.yaml")
+    assert run(env, "vps-rules").stdout == vps
+    assert read(dash, "config.yaml") == before
+
+    # Ungültige Angaben werden mit Meldung abgelehnt
+    def game(i, **kw):
+        return lambda g: g["games"][i].update(kw)
+    expect_invalid(env, root, game(1, ports=["27015/udp"]), "Port 27015/udp")
+    expect_invalid(env, root, game(1, ports=["1337/tcp"]), "außerhalb")
+    expect_invalid(env, root, game(1, ports=["40000/udp"]), "außerhalb")
+    gw = lambda **kw: (lambda g: g["gateway"].update(kw))  # noqa: E731
+    expect_invalid(env, root, gw(public_ports=["1300-1400/tcp"]), "enthält Port 1337/tcp")
+    expect_invalid(env, root, gw(public_ports=["7777-7799/udp", "7790-7800/udp"]), "überschneidet")
+    expect_invalid(env, root, gw(public_ports=["1-60000/udp"]), "zu groß")
+    expect_invalid(env, root, gw(public_host="a b"), "public_host")
+    expect_invalid(env, root, game(1, leaders="Dennis"), "leaders")
+    expect_invalid(env, root, game(1, info=[{"title": "x", "key": "A", "value": "b"}]), "info")
+    expect_invalid(env, root, game(1, settings=[{"key": "PW", "title": "PW", "type": "text"}]), "pattern")
+    expect_invalid(env, root, game(1, settings=[{"key": "PW", "title": "PW", "type": "text",
+                                                 "pattern": "[^a]{1,2}"}]), "pattern")
+    expect_invalid(env, root, game(1, settings=[{"key": "GAME_PORT", "title": "P", "choices": ["1"]}]),
+                   "nicht über das Dashboard")
+    expect_invalid(env, root, game(1, ports=["70000/udp"]), "ungültig")
+    expect_invalid(env, root, game(1, ports=["7778-7777/udp"]), "ungültig")
+    expect_invalid(env, root, game(1, title="Zeile\niptables -F"), "Titel")
+    expect_invalid(env, root, game(1, title="<b>x</b>"), "Titel")
+    expect_invalid(env, root, game(1, title="ARK Survival Evolved"), "schon von einem anderen Spiel")
+    expect_invalid(env, root, game(1, ip="172.30.0.1"), "nicht nutzbar")
+    expect_invalid(env, root, game(1, ip="kaputt"), "keine gültige IP")
+    expect_invalid(env, root, game(1, settings=[{"key": "GAME_IP", "title": "IP", "choices": ["x"]}]), "GAME_IP")
+    expect_invalid(env, root, game(1, settings=[{"key": "MAP", "title": "Map", "choices": ["a;b"]}]), "unerlaubte")
+    expect_invalid(env, root, lambda g: g["gateway"].update(vps_public_if="eth0; touch /tmp/x"), "Interface")
+    expect_invalid(env, root, lambda g: g["watcher"].update(interval_seconds=0), "interval_seconds")
+    expect_invalid(env, root, lambda g: g["games"][1].pop("title"), "'title' fehlt")
+    expect_invalid(env, root, lambda g: g["games"].append(dict(g["games"][1], name="g-x", title="X")), "IP")
+    expect_invalid(env, root, lambda g: g.update(gateway="kaputt"), "Abschnitt")
+    with open(os.path.join(root, "games.yml"), encoding="utf-8") as f:
+        orig = f.read()
+    with open(os.path.join(root, "games.yml"), "w", encoding="utf-8") as f:
+        f.write("games: [unvollständig\n")
+    assert "kein gültiges YAML" in run(env, "generate", ok=False).stderr
+    with open(os.path.join(root, "games.yml"), "w", encoding="utf-8") as f:
+        f.write(orig)
+    # WireGuard-Port des VPS ist für Spiele tabu
+    os.makedirs(os.path.join(root, "wireguard"), exist_ok=True)
+    with open(os.path.join(root, "wireguard", "wg0.conf"), "w") as f:
+        f.write("[Peer]\nEndpoint = 203.0.113.1:27025\n")
+    assert "WireGuard" in run(env, "generate", ok=False).stderr
+    os.unlink(os.path.join(root, "wireguard", "wg0.conf"))
+
+    # remove-game: Stack wird weggeräumt, IP nicht sofort neu vergeben, Rest von games.yml bleibt
+    run(env, "remove-game", "gmod")
+    assert not os.path.exists(os.path.join(root, "stacks", "gmod"))
+    assert len(os.listdir(os.path.join(root, "stacks", ".entfernt"))) == 2
+    assert not os.path.exists(os.path.join(dash, "entities", "gmod.json"))
+    gy = read(root, "games.yml")
+    assert "name: gmod" not in gy and "# Kommentar am Ende bleibt erhalten" in gy
+    run(env, "generate")
+    run(env, "add-game", "gmod2", "garrysmod")
+    ips = {g["name"]: g["ip"] for g in load(root, "games.yml")["games"]}
+    assert ips["gmod2"] == "172.30.0.11", ips  # .11 war gmod, ist wieder frei (Container entfernt)
+    print("Generator: ok")
+
+
+def test_self_passwd(root, env):
+    e = dict(env, OT_USERNAME="freund.1", NEUES_PASSWORT="kurz", WIEDERHOLEN="kurz")
+    assert "zu kurz" in run(e, "self-passwd", ok=False).stderr
+    e.update(NEUES_PASSWORT="einlangespasswort", WIEDERHOLEN="anders123456")
+    assert "nicht überein" in run(e, "self-passwd", ok=False).stderr
+    e.update(WIEDERHOLEN="einlangespasswort", OT_USERNAME="unbekannt")
+    run(e, "self-passwd", ok=False)
+    e.update(OT_USERNAME="freund.1")
+    old = load(root, "users.yml")["users"][1]["hash"]
+    os.unlink(os.path.join(env["GS_DASHBOARD_DIR"], ".gs-restart"))
+    run(e, "self-passwd")
+    u = load(root, "users.yml")["users"][1]
+    assert u["hash"] != old and u["group"] == "players"
+    from argon2 import PasswordHasher
+    PasswordHasher().verify(u["hash"], "einlangespasswort")
+    cfg = load(env["GS_DASHBOARD_DIR"], "config.yaml")
+    assert next(x for x in cfg["authLocalUsers"]["users"] if x["username"] == "freund.1")["password"] == u["hash"]
+    assert json.loads(read(env["GS_DASHBOARD_DIR"], ".gs-restart"))["revoke"] == ["freund.1"]
+    # Sitzungen widerrufener Benutzer werden gelöscht, andere bleiben
+    sessions = {"providers": {"local": {"sessions": {
+        "a": {"username": "freund.1", "expiry": 1}, "b": {"username": "Chefin", "expiry": 1}}}}}
+    dump(sessions, env["GS_DASHBOARD_DIR"], "sessions.yaml")
+    run(env, "purge-sessions")
+    left = load(env["GS_DASHBOARD_DIR"], "sessions.yaml")["providers"]["local"]["sessions"]
+    assert list(left) == ["b"], left
+    assert not os.path.exists(os.path.join(env["GS_DASHBOARD_DIR"], ".gs-restart"))
+    print("Passwort ändern: ok")
+
+
+def test_vps(root, env):
+    """VPS verbinden: Schlüssel, wg0.conf fürs Gateway, Befehl für den VPS, Anzeige im Dashboard."""
+    import base64
+    import html
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    import vps
+    import watcher
+    # Schlüssel wie wg genkey/pubkey (RFC 7748, Abschnitt 6.1)
+    alice = bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    alice_pub = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+    assert vps.pubkey(base64.b64encode(alice).decode()) == base64.b64encode(bytes.fromhex(alice_pub)).decode()
+    bob = bytes.fromhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+    shared = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+    assert vps.x25519(bob, bytes.fromhex(alice_pub)).hex() == shared
+    k = vps.genkey()
+    assert vps.valid_key(k) and vps.valid_key(vps.pubkey(k)) and not vps.valid_key("abc")
+
+    wg = os.path.join(root, "wireguard", "wg0.conf")
+    info_path = os.path.join(root, "generated", "vps", "command.json")
+    for args, needle in ((["300.1.2.3", "51820", "sslip"], "IPv4"),
+                         (["127.0.0.1", "51820", "sslip"], "kann nicht"),
+                         (["198.51.100.20", "7777", "sslip"], "Bereich für Spiele"),
+                         (["198.51.100.20", "443", "sslip"], "belegt"),
+                         (["198.51.100.20", "0", "sslip"], "zwischen 1 und 65535"),
+                         (["198.51.100.20", "abc", "sslip"], "zwischen 1 und 65535"),
+                         (["198.51.100.20", "51820", "domain", ""], "Eigene Domain"),
+                         (["198.51.100.20", "51820", "domain", "spiele"], "Eigene Domain"),
+                         (["198.51.100.20", "51820", "domain", "a;b.de"], "Eigene Domain")):
+        p = run(env, "vps-setup", "--", *args, ok=False)
+        assert needle in p.stderr, (args, p.stderr)
+    assert not os.path.exists(wg)
+
+    with open(os.path.join(root, "games.yml"), "a", encoding="utf-8") as f:
+        f.write("# Kommentar bleibt beim Einrichten erhalten\n")
+    p = run(env, "vps-setup", "--", "198.51.100.20", "51900", "sslip", "", "0")
+    assert "Neue Schlüssel erzeugt" in p.stdout and "UDP  51900" in p.stdout, p.stdout
+    assert "https://198-51-100-20.sslip.io" in p.stdout and "ssh root@198.51.100.20" in p.stdout
+    conf = read(wg)
+    assert conf.startswith(vps.MARK) and "Endpoint = 198.51.100.20:51900" in conf, conf
+    assert "AllowedIPs = 10.10.10.1/32" in conf and "PersistentKeepalive = 25" in conf
+    assert "PostUp = sh /config/forward/forward.sh up" in conf and "PostDown = sh /config/forward/forward.sh down" in conf
+    for path in (wg, os.path.join(root, "wireguard", "vps.key"), info_path):
+        assert os.stat(path).st_mode & 0o777 == 0o600, path
+    w = vps.parse_wg_conf(conf)
+    vps_key = read(root, "wireguard", "vps.key").strip()
+    assert w["publickey"] == vps.pubkey(vps_key) and w["port"] == 51900
+    gw = load(root, "games.yml")["gateway"]
+    assert gw["public_host"] == "198.51.100.20" and gw["dashboard_domain"] == "198-51-100-20.sslip.io", gw
+    assert "# Kommentar bleibt beim Einrichten erhalten" in read(root, "games.yml")
+    assert os.path.exists(os.path.join(root, "generated", ".watcher-poke"))
+
+    info = json.loads(read(info_path))
+    cmd = info["command"]
+    assert cmd.startswith(" bash <(echo '") and cmd.endswith("' | base64 -d | gunzip)"), cmd[:40]
+    assert len(cmd) < 5000, f"Befehl zu lang zum Einfügen: {len(cmd)}"
+    script = vps.unpack(cmd)
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+    if shutil.which("shellcheck"):
+        subprocess.run(["shellcheck", "-s", "bash", "-"], input=script, text=True, check=True)
+    assert script.rstrip().endswith('main "$@"'), "abgeschnittenes Einfügen darf nichts ausführen"
+    assert f"PrivateKey = {vps_key}" in script and f"PublicKey = {vps.pubkey(w['private_key'])}" in script
+    assert "ListenPort = 51900" in script and "AllowedIPs = 10.10.10.2/32" in script
+    assert "198-51-100-20.sslip.io {" in script and "reverse_proxy 10.10.10.2:1337" in script
+    assert "@hash path */PasswordHash" in script
+    rules = [ln for ln in read(root, "generated", "vps", "gs-forward.sh").splitlines()
+             if not ln.lstrip().startswith("#") or ln.startswith("#!")]
+    assert "\n".join(rules[1:]) in script, "Weiterleitungs-Skript ohne Kommentare im Befehl"
+    fwd_part = script.split("<<'GS_EOF_FORWARD'\n")[1].split("GS_EOF_FORWARD")[0]
+    assert fwd_part.startswith("#!/bin/sh\n" + vps.MARK + "\n"), "zweiter Lauf erkennt die eigene Datei"
+    for part in ("GS_EOF_WG", "GS_EOF_CADDY"):
+        assert vps.MARK in script.split(f"<<'{part}'\n")[1].split(part)[0], part
+    assert "  TCP  25565-25574  Minecraft" in script and "  UDP  51900        WireGuard" in script, script
+    assert info["endpoint"] == "198.51.100.20:51900" and info["url"] == "https://198-51-100-20.sslip.io"
+    assert info["since"], info
+    assert cmd in run(env, "vps-command").stdout
+    assert run(env, "vps-command", "--script").stdout == script
+    run(env, "generate")
+    assert json.loads(read(info_path)) == info, "unverändert: gleicher Befehl, gleicher Stand"
+    p = run(env, "vps-setup", "--", "198.51.100.20", "51900", "sslip", "", "0")
+    assert "derselbe wie vorher" in p.stdout and "Schlüssel bleiben gleich" in p.stdout, p.stdout
+    assert json.loads(read(info_path)) == info
+
+    cfg = load(env["GS_DASHBOARD_DIR"], "config.yaml")
+    acts = {a["title"]: a for a in cfg["actions"]}
+    setup = acts["VPS verbinden"]
+    form = {a["name"]: a for a in setup["arguments"]}
+    assert setup["acls"] == ["admins"] and setup["exec"][2:4] == ["vps-setup", "--"], setup
+    assert form["vps_ip"]["default"] == "198.51.100.20" and form["wg_port"]["default"] == "51900"
+    assert form["dashboard"]["default"] == "sslip" and form["neue_schluessel"]["type"] == "checkbox"
+    assert "VPS-Skript anzeigen" not in acts and acts["Verbindung prüfen"]["acls"] == ["admins"]
+    # Der WireGuard-Port ist für Spiele gesperrt
+    expect_invalid(env, root, lambda g: g["gateway"].update(public_ports=["51850-51950/udp"]), "WireGuard")
+
+    # Andere Domain: Schlüssel bleiben, Befehl ändert sich
+    p = run(env, "vps-setup", "--", "198.51.100.20", "51900", "domain", "Spiele.Example.de", "0")
+    assert "Schlüssel bleiben gleich" in p.stdout, p.stdout
+    assert read(root, "wireguard", "vps.key").strip() == vps_key
+    assert vps.parse_wg_conf(read(wg))["private_key"] == w["private_key"]
+    assert load(root, "games.yml")["gateway"]["dashboard_domain"] == "spiele.example.de"
+    info2 = json.loads(read(info_path))
+    assert "spiele.example.de {" in vps.unpack(info2["command"]) and info2["command"] != cmd
+    form = {a["name"]: a for a in next(a for a in load(env["GS_DASHBOARD_DIR"], "config.yaml")["actions"]
+                                       if a["title"] == "VPS verbinden")["arguments"]}
+    assert form["dashboard"]["default"] == "domain" and form["domain"]["default"] == "spiele.example.de"
+    # Nur im Heimnetz: kein Caddy, keine Regeln für 80/443
+    run(env, "vps-setup", "--", "198.51.100.20", "51900", "aus", "", "0")
+    s3 = vps.unpack(json.loads(read(info_path))["command"])
+    assert "DOMAIN=''" in s3 and "TCP  443" not in s3 and "reverse_proxy" not in s3
+    subprocess.run(["bash", "-n"], input=s3, text=True, check=True)
+    # Neue IP: public_host folgt, wenn es die alte IP war
+    run(env, "vps-setup", "--", "198.51.100.21", "51900", "sslip", "", "0")
+    assert load(root, "games.yml")["gateway"]["public_host"] == "198.51.100.21"
+    # Neue Schlüssel: alte wg0.conf wird gesichert
+    run(env, "vps-setup", "--", "198.51.100.21", "51820", "sslip", "", "1")
+    assert read(root, "wireguard", "vps.key").strip() != vps_key
+    assert any(f.startswith("wg0.conf.vorher-") for f in os.listdir(os.path.join(root, "wireguard")))
+    # Eine von Hand angelegte wg0.conf (Version 1) wird nur mit Haken ersetzt
+    with open(wg, "w", encoding="utf-8") as f:
+        f.write("[Interface]\nPrivateKey = x\nPostUp = sh /config/forward/forward.sh up\n"
+                "PostDown = sh /config/forward/forward.sh down\n[Peer]\nEndpoint = 1.2.3.4:51900\n")
+    run(env, "generate")
+    assert not os.path.exists(info_path), "von Hand eingerichtet: kein Befehl"
+    p = run(env, "vps-setup", "--", "198.51.100.21", "51820", "sslip", "", "0", ok=False)
+    assert "nicht über dieses Formular" in p.stderr, p.stderr
+    run(env, "vps-setup", "--", "198.51.100.21", "51820", "sslip", "", "1")
+    assert os.path.exists(info_path)
+
+    # Anzeige im Dashboard (HTML aus dem Watcher)
+    def textarea(h):
+        return html.unescape(h.split("onclick=\"this.select()\"")[1].split(">", 1)[1].split("</textarea>")[0])
+    on = vps.status_html(info, "verbunden", True)
+    assert "<details style=" in on and textarea(on) == cmd and "Tunnel: verbunden" in on
+    assert "<details open style=" in vps.status_html(info, "noch keine Verbindung zum VPS", False)
+    assert "Noch nicht eingerichtet" in vps.status_html(None, "", False)
+    assert "von Hand" in vps.status_html(None, "verbunden", True, manual=True)
+    evil = vps.status_html(dict(info, endpoint="<script>", url="javascript:x\"><b>"), "<img>", False)
+    assert "<script>" not in evil and "<img>" not in evil and '"><b>' not in evil
+    assert watcher.handshake_text(0, 1000) == ("noch keine Verbindung zum VPS", False)
+    assert watcher.handshake_text(900, 1000) == ("verbunden", True)
+    assert watcher.handshake_text(100, 1000)[0].startswith("unterbrochen seit")
+    print("VPS-Verbindung: ok")
+
+
+def test_template_admin(root, env):
+    """Erster Admin aus dem Unraid-Template: anlegen, Passwort zurücksetzen, sonst nichts anfassen."""
+    os.environ.update(STACK_ROOT=root, GS_NO_DOCKER="1", GS_DASHBOARD_DIR=env["GS_DASHBOARD_DIR"])
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    import gs
+    from argon2 import PasswordHasher
+    ph = PasswordHasher()
+    original = read(root, "users.yml")
+
+    def users():
+        return {u["username"]: u for u in load(root, "users.yml")["users"]}
+
+    def ensure(name, pw):
+        os.environ.update(GS_ADMIN_USER=name, GS_ADMIN_PASSWORD=pw)
+        with gs.lock():
+            gs.ensure_template_admin()
+
+    ensure("Chef", "vorlagenpasswort1")
+    chef = users()["Chef"]
+    assert chef["group"] == "admins" and ph.verify(chef["hash"], "vorlagenpasswort1")
+    assert os.stat(os.path.join(root, "generated", ".template-admin")).st_mode & 0o777 == 0o600
+    ensure("Chef", "vorlagenpasswort1")
+    assert users()["Chef"]["hash"] == chef["hash"], "gleiches Template: nichts ändern"
+    data = load(root, "users.yml")
+    next(u for u in data["users"] if u["username"] == "Chef")["hash"] = HASH
+    dump(data, root, "users.yml")
+    ensure("Chef", "vorlagenpasswort1")
+    assert users()["Chef"]["hash"] == HASH, "im Dashboard geändertes Passwort bleibt"
+    sessions = {"providers": {"local": {"sessions": {
+        "a": {"username": "Chef", "expiry": 1}, "b": {"username": "Chefin", "expiry": 1}}}}}
+    dump(sessions, env["GS_DASHBOARD_DIR"], "sessions.yaml")
+    ensure("Chef", "neuesvorlagenpw2")
+    assert ph.verify(users()["Chef"]["hash"], "neuesvorlagenpw2"), "neues Passwort im Template setzt zurück"
+    assert list(load(env["GS_DASHBOARD_DIR"], "sessions.yaml")["providers"]["local"]["sessions"]) == ["b"]
+    data = load(root, "users.yml")
+    data["users"] = [u for u in data["users"] if u["group"] != "admins"]
+    dump(data, root, "users.yml")
+    ensure("Chef", "neuesvorlagenpw2")
+    assert users()["Chef"]["group"] == "admins", "ohne Admin wird der aus dem Template neu angelegt"
+    before = read(root, "users.yml")
+    for name, pw in (("chef", "nochmalneuespw3"), ("Chef", "kurz"), ("a b", "langespasswort4"), ("", "")):
+        ensure(name, pw)
+        assert read(root, "users.yml") == before, (name, pw)
+    with open(os.path.join(root, "users.yml"), "w", encoding="utf-8") as f:
+        f.write(original)
+    for k in ("GS_ADMIN_USER", "GS_ADMIN_PASSWORD"):
+        os.environ.pop(k)
+    print("Admin aus dem Template: ok")
+
+
+def test_watcher_logic():
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    os.environ.setdefault("STACK_ROOT", "/tmp")
+    import watcher
+    s = watcher.GameState()
+    lim = 600
+    assert watcher.decide(s, 0, True, "t1", None, lim) == ("Läuft, startet noch oder antwortet nicht", False)
+    assert watcher.decide(s, 10, True, "t1", 0, lim)[1] is False and s.idle_since == 10
+    # einzelne Fehlabfrage setzt den Zähler nicht zurück
+    assert watcher.decide(s, 300, True, "t1", None, lim)[1] is False and s.idle_since == 10
+    assert watcher.decide(s, 611, True, "t1", 0, lim)[1] is True
+    s = watcher.GameState()
+    watcher.decide(s, 0, True, "t1", 0, lim)
+    watcher.decide(s, 500, True, "t1", 2, lim)
+    assert s.idle_since is None, "Spieler setzen den Zähler zurück"
+    watcher.decide(s, 600, True, "t1", 0, lim)
+    assert watcher.decide(s, 900, True, "t2", 0, lim)[1] is False, "Neustart des Containers setzt zurück"
+    assert watcher.safe_text('<img src=x onerror=alert(1)>') == "img srcx onerroralert(1)"
+    assert watcher.safe_text("TheIsland") == "TheIsland"
+    print("Watcher-Logik: ok")
+
+
+def test_ram(root, env):
+    """RAM-Grenze: Standard 16 GB in allen Vorlagen, beim Anlegen wählbar, später änderbar (nur Admins)."""
+    for t in sorted(os.listdir(os.path.join(REPO, "templates"))):
+        assert "\nMEM_LIMIT=16g\n" in read(REPO, "templates", t, ".env"), t
+    os.environ.update(STACK_ROOT=root, GS_NO_DOCKER="1", GS_DASHBOARD_DIR=env["GS_DASHBOARD_DIR"])
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    import gs
+    for mem, text in (("16g", "16 GB"), ("16G", "16 GB"), ("512m", "512 MB"), ("", "keine Grenze"),
+                      ("0", "keine Grenze"), (None, "keine Grenze"), ("17179869184", "17179869184")):
+        assert gs.ram_text(mem) == text, (mem, gs.ram_text(mem))
+
+    p = run(env, "dash-add-game", "garrysmod", "ram8", "8")
+    assert "RAM-Grenze: 8 GB." in p.stdout and "\nMEM_LIMIT=8g\n" in read(root, "stacks", "ram8", ".env"), p.stdout
+    p = run(env, "dash-add-game", "garrysmod", "ramstd", "")
+    assert "RAM-Grenze: 16 GB." in p.stdout and "\nMEM_LIMIT=16g\n" in read(root, "stacks", "ramstd", ".env")
+    p = run(env, "add-game", "ram0", "garrysmod", "--ram", "0")
+    assert "RAM-Grenze: keine Grenze." in p.stdout and "\nMEM_LIMIT=\n" in read(root, "stacks", "ram0", ".env")
+    games_before = read(root, "games.yml")
+    for bad in ("abc", "2000", "1.5", "16g", " 8;id", "-1"):
+        assert "RAM-Grenze" in run(env, "dash-add-game", "garrysmod", "ramx", bad, ok=False).stderr, bad
+        assert not os.path.exists(os.path.join(root, "stacks", "ramx")), bad
+    assert read(root, "games.yml") == games_before
+
+    def acts():
+        return {a["title"]: a for a in load(env["GS_DASHBOARD_DIR"], "config.yaml")["actions"]}
+
+    run(env, "generate")  # add-game ohne --apply erzeugt das Dashboard nicht neu
+    add = acts()["Neuen Server anlegen"]
+    ram_arg = {a["name"]: a for a in add["arguments"]}["ram"]
+    assert ram_arg["default"] == "16" and ram_arg["type"] == "regex:[0-9]{1,4}" and add["exec"][-1] == "{{ ram }}"
+    ch = acts()["RAM-Grenze ändern"]
+    assert ch["acls"] == ["admins"] and ch["exec"][1:] == ["ram", "{{ spiel }}", "{{ ram }}"], ch
+    desc = {a["name"]: a for a in ch["arguments"]}["ram"]["description"]
+    assert "ram8 8 GB" in desc and "ram0 keine Grenze" in desc, desc
+
+    p = run(env, "set-ram", "--", "ram8", "12")
+    assert "12 GB (vorher 8 GB)" in p.stdout and "\nMEM_LIMIT=12g\n" in read(root, "stacks", "ram8", ".env")
+    assert "ram8 12 GB" in {a["name"]: a for a in acts()["RAM-Grenze ändern"]["arguments"]}["ram"]["description"]
+    p = run(env, "set-ram", "--", "ram8", "12", ok=False)
+    assert p.returncode == 3 and "schon 12 GB" in p.stdout, p.stdout
+    for bad in (("nichtda", "8"), ("ram8", ""), ("ram8", "99999"), ("ram8", "x")):
+        assert run(env, "set-ram", "--", *bad, ok=False).returncode not in (0, 3), bad
+    assert "\nMEM_LIMIT=12g\n" in read(root, "stacks", "ram8", ".env")
+    total = gs.host_ram_gb()
+    if total and total < 1024:
+        assert "Unraid hat nur etwa" in run(env, "set-ram", "--", "ram8", "1024").stdout
+    # Eigene Vorlage, deren docker-compose.yml MEM_LIMIT nicht kennt: klare Meldung statt Wirkungslosigkeit
+    compose = os.path.join(root, "stacks", "ram0", "docker-compose.yml")
+    orig = read(compose)
+    with open(compose, "w", encoding="utf-8") as f:
+        f.write("".join(ln for ln in orig.splitlines(True) if "MEM_LIMIT" not in ln))
+    assert "wertet MEM_LIMIT nicht aus" in run(env, "set-ram", "--", "ram0", "8", ok=False).stderr
+    with open(compose, "w", encoding="utf-8") as f:
+        f.write(orig)
+    for n in ("ram8", "ramstd", "ram0"):
+        run(env, "dash-remove-game", n, n)
+    print("RAM-Grenze: ok")
+
+
+def test_game_sh(root):
+    """game.sh mit Docker-Attrappe: Eingaben prüfen, setenv nur für freigegebene Schlüssel."""
+    fake = tempfile.mkdtemp(prefix="fakebin-")
+    try:
+        with open(os.path.join(fake, "docker"), "w") as f:
+            f.write("#!/bin/sh\necho \"docker $*\" >> \"$FAKE_LOG\"\n[ \"$1\" = inspect ] && echo false\nexit 0\n")
+        os.chmod(os.path.join(fake, "docker"), 0o755)
+        logf = os.path.join(fake, "log")
+        env = {"STACK_ROOT": root, "FAKE_LOG": logf, "GS_HOME": REPO, "GS_PYTHON": sys.executable,
+               "GS_DASHBOARD_DIR": os.path.join(root, "dash"), "PATH": os.environ.get("PATH", "")}
+        script = read(GAME_SH).replace("export PATH=/usr/local/sbin", f"export PATH={fake}:/usr/local/sbin")
+        script = script.replace('env -i PATH="$PATH" HOME=/root', f'env -i PATH="$PATH" HOME=/root FAKE_LOG={logf}')
+        sh = os.path.join(fake, "game.sh")
+        with open(sh, "w") as f:
+            f.write(script)
+
+        def gs(*a):
+            return subprocess.run(["bash", sh, *a], env=env, capture_output=True, text=True)
+        for bad in (["start", "../x"], ["start", "ark;id"], ["start", "a b"], ["start", "nichtda"],
+                    ["setenv", "ark", "MAP", "$(id)"], ["setenv", "ark", "MAP", "a/b"],
+                    ["setenv", "ark", "GAME_IP", "1.2.3.4"], ["setenv", "ark", "map", "x"],
+                    ["gateway", "stop"]):
+            r = gs(*bad)
+            assert r.returncode != 0, (bad, r.stdout)
+        for bad in (["setenv", "ark", "MAP", "Gibtsnicht"], ["setenv", "ark", "SRV_ADMIN_PWD", "kurz"],
+                    ["setenv", "ark", "SRV_PWD", "mit leer"], ["setenv", "ark", "DIFFICULTY", "9.0"]):
+            r = gs(*bad)
+            assert r.returncode != 0, (bad, r.stdout)
+        r = gs("setenv", "ark", "MAP", "Ragnarok")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "MAP=Ragnarok\n" in read(root, "stacks", "ark", ".env")
+        r = gs("setenv", "ark", "SRV_ADMIN_PWD", "-Geheim_12345")
+        assert r.returncode == 0 and "Admin-Passwort geändert" in r.stdout, r.stdout + r.stderr
+        assert "Geheim_12345" not in r.stdout, "geheime Werte dürfen nicht in der Ausgabe stehen"
+        assert "SRV_ADMIN_PWD=-Geheim_12345\n" in read(root, "stacks", "ark", ".env")
+        r = gs("setenv", "ark", "SRV_PWD", "")
+        assert r.returncode == 0 and "SRV_PWD=\n" in read(root, "stacks", "ark", ".env"), r.stdout + r.stderr
+        r = gs("setenv", "ark", "XP_MULT", "2.0")
+        assert r.returncode == 0 and "Erfahrung (XP): 2x" in r.stdout, r.stdout + r.stderr
+        envfile = read(root, "stacks", "ark", ".env").replace("SRV_ADMIN_PWD=", "SRV_ADMIN_PWD=changeme#")
+        with open(os.path.join(root, "stacks", "ark", ".env"), "w") as f:
+            f.write(envfile)
+        r = gs("start", "ark")
+        assert r.returncode != 0 and "changeme" in r.stdout, r.stdout
+        assert "STACK_ROOT" not in read(fake, "log")
+        mcenv = os.path.join(root, "stacks", "mc", ".env")
+        with open(mcenv, encoding="utf-8") as f:
+            text = f.read()
+        with open(mcenv, "w", encoding="utf-8") as f:
+            f.write(text.replace("\nEULA=TRUE\n", "\nEULA=\n"))
+        r = gs("start", "mc")
+        assert r.returncode != 0 and "EULA=TRUE" in r.stdout, r.stdout
+        with open(mcenv, encoding="utf-8") as f:
+            text = f.read()
+        with open(mcenv, "w", encoding="utf-8") as f:
+            f.write(text.replace("\nEULA=\n", "\nEULA=TRUE\n"))
+        r = gs("start", "mc")
+        assert r.returncode == 0 and "gestartet" in r.stdout, r.stdout + r.stderr
+
+        # Formular: mehrere Werte auf einmal, nur erlaubte Schlüssel, alles oder nichts
+        envp = os.path.join(root, "stacks", "ark", ".env")
+        before = read(envp)
+        for bad in (["settings", "ark", "spieler", "XP_MULT=2.0"], ["settings", "ark", "gast", "MAP=TheCenter"],
+                    ["settings", "ark", "leitung", "MAP=TheCenter", "XP_MULT=9.9"],
+                    ["settings", "ark", "leitung", "GAME_IP=1.2.3.4"], ["settings", "ark", "leitung", "MAP"]):
+            r = gs(*bad)
+            assert r.returncode != 0, (bad, r.stdout)
+            assert read(envp) == before, f"{bad}: bei einem Fehler darf nichts geschrieben werden"
+        open(logf, "w").close()
+        r = gs("settings", "ark", "leitung", "MAP=TheCenter", "XP_MULT=3.0", "PVE=1", "CROSSHAIR=0",
+               "SRV_ADMIN_PWD=", "SRV_PWD=geheim")
+        assert r.returncode == 0, r.stdout + r.stderr
+        e = read(envp)
+        assert "MAP=TheCenter\n" in e and "XP_MULT=3.0\n" in e and "PVE=True\n" in e and "CROSSHAIR=False\n" in e, e
+        assert "SRV_ADMIN_PWD=changeme#" in e, "leeres Passwortfeld lässt das Passwort unverändert"
+        assert "Nur PvE (Spieler können sich nicht angreifen): ja" in r.stdout and "Admin-Passwort" not in r.stdout
+        assert "up -d --no-start" in read(logf), read(logf)
+        dash = load(root, "dash", "config.yaml")
+        form = next(a for a in dash["actions"] if a["title"] == "Alle Einstellungen · ARK Survival Evolved")
+        fields = {a["name"]: a for a in form["arguments"]}
+        assert fields["s_map"]["default"] == "TheCenter" and fields["s_pve"]["default"] == "1", \
+            "das Formular zeigt danach die neuen Werte"
+        open(logf, "w").close()
+        r = gs("settings", "ark", "spieler", "MAP=TheCenter")
+        assert r.returncode == 0 and "Keine Änderung" in r.stdout and read(logf) == "", r.stdout + read(logf)
+        r = gs("settings", "ark", "spieler", "MAP=Ragnarok")
+        assert r.returncode == 0 and "Map: Ragnarok" in r.stdout, r.stdout + r.stderr
+
+        # BeamMP startet erst mit Schlüssel
+        r = gs("start", "bng")
+        assert r.returncode != 0 and "keymaster.beammp.com" in r.stdout, r.stdout
+        r = gs("settings", "bng", "leitung", "AUTH_KEY=kurz")
+        assert r.returncode != 0
+        r = gs("settings", "bng", "leitung", "AUTH_KEY=" + "a" * 8 + "-" + "b" * 27, "PRIVATE=0",
+               "SERVER_NAME=Unser BeamMP Server")
+        assert r.returncode == 0 and "Servername: Unser BeamMP Server" in r.stdout, r.stdout + r.stderr
+        assert "AUTH_KEY=aaaaaaaa-" in read(root, "stacks", "bng", ".env") and "aaaa" not in r.stdout
+        r = gs("start", "bng")
+        assert r.returncode == 0 and "gestartet" in r.stdout, r.stdout + r.stderr
+
+        # RAM-Grenze: prüfen, schreiben, Container neu anlegen; unverändert heißt nichts tun
+        for bad in (["ram", "ark", "abc"], ["ram", "ark", "-1"], ["ram", "ark", ""], ["ram", "ark", "4096"],
+                    ["ram", "../x", "8"]):
+            r = gs(*bad)
+            assert r.returncode != 0, (bad, r.stdout)
+        open(logf, "w").close()
+        r = gs("ram", "ark", "10")
+        assert r.returncode == 0 and "10 GB" in r.stdout and "nächsten Start" in r.stdout, r.stdout + r.stderr
+        assert "MEM_LIMIT=10g\n" in read(root, "stacks", "ark", ".env") and "up -d --no-start" in read(logf)
+        open(logf, "w").close()
+        r = gs("ram", "ark", "10")
+        assert r.returncode == 0 and "schon 10 GB" in r.stdout and "compose" not in read(logf), r.stdout + read(logf)
+        print("game.sh: ok")
+    finally:
+        shutil.rmtree(fake)
+
+
+def test_beamng(root, env):
+    """Vorlage beamng (BeamMP): Ports, Formular mit Auswahl, Häkchen und Hinweisen, Zählung offener Verbindungen."""
+    p = run(env, "add-game", "bng", "beamng")
+    assert "30814/tcp, 30814/udp" in p.stdout and "keymaster.beammp.com" in p.stdout, p.stdout
+    p = run(env, "add-game", "bng2", "beamng")
+    assert "30815/tcp, 30815/udp" in p.stdout, p.stdout
+    run(env, "remove-game", "bng2")
+    run(env, "generate")
+    conf = load(root, "dash", "config.yaml")
+    acts = {a["title"]: a for a in conf["actions"]}
+    t = "BeamNG.drive (BeamMP)"
+    mine, alle = acts[f"Einstellungen · {t}"], acts[f"Alle Einstellungen · {t}"]
+    assert [a["name"] for a in mine["arguments"]] == ["s_map"], mine
+    f = {a["name"]: a for a in alle["arguments"]}
+    assert f["s_map"]["default"] == "west_coast_usa" and len(f["s_map"]["choices"]) == 15
+    assert f["s_private"] == {"name": "s_private", "title": "Privat (nicht in der öffentlichen BeamMP-Serverliste)",
+                              "type": "checkbox", "default": "1",
+                              "description": f["s_private"]["description"]}
+    assert "/mnt/cache/appdata/bng/Resources/Client" in f["s_mod_map"]["description"], f["s_mod_map"]
+    assert "KI-Verkehr" in f["s_max_cars"]["title"] and "Traffic" in f["s_max_cars"]["description"]
+    assert f["s_auth_key"]["type"] == "password" and "default" not in f["s_auth_key"]
+    assert f["s_server_name"]["type"] == "regex:[A-Za-z0-9 _.:\\-]{3,40}", f["s_server_name"]
+    wj = json.loads(read(root, "generated", "watcher.json"))
+    w = [g for g in wj["games"] if g["name"] == "bng"][0]
+    assert w["query"] == {"type": "tcpconn", "port": 30814} and w["map_key"] == ["MOD_MAP", "MAP"], w
+    vps = read(root, "generated", "vps", "gs-forward.sh")
+    assert "-p tcp --dport 30814:30823 -j DNAT" in vps and "-p udp --dport 30814:30823 -j DNAT" in vps
+    run(env, "info", "bng", "leitung")
+    out = run(env, "info", "bng", "leitung").stdout
+    assert "/mnt/cache/appdata/bng/Resources/Client" in out and "Port: 30814" in out, out
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    os.environ.setdefault("STACK_ROOT", root)
+    import watcher
+    tcp = ("  sl  local_address rem_address   st\n"
+           "   0: 00000000:7872 00000000:0000 0A 0 0\n"      # lauscht auf 30834: anderer Port
+           "   1: 0A00001E:785E 0100000A:9C40 01 0 0\n"      # verbunden auf 30814
+           "   2: 0A00001E:785E 0100000A:9C41 01 0 0\n"
+           "   3: 0A00001E:785E 0100000A:9C42 06 0 0\n")     # TIME_WAIT zählt nicht
+    assert watcher.count_tcp_connections(tcp, 30814) is None, "lauscht noch nicht: startet noch"
+    tcp += "   4: 00000000:785E 00000000:0000 0A 0 0\n"
+    assert watcher.count_tcp_connections(tcp, 30814) == 2
+    assert watcher.count_tcp_connections("kaputt\n:\n", 30814) is None
+    assert watcher.map_from_env({"MOD_MAP": "", "MAP": "italy"}, ["MOD_MAP", "MAP"]) == "italy"
+    assert watcher.map_from_env({"MOD_MAP": "ks_nord", "MAP": "italy"}, ["MOD_MAP", "MAP"]) == "ks_nord"
+    print("BeamNG: ok")
+
+
+def test_minecraft(root, env):
+    """Vorlage minecraft: Hinweis, Dashboard-Knöpfe, Prüfungen, Whitelist ohne Netz und Docker."""
+    p = run(env, "add-game", "mc", "minecraft")
+    assert "Hinweis: Vor dem ersten Start im Dashboard die Minecraft-EULA" in p.stdout, p.stdout
+    run(env, "generate")
+    conf = load(root, "dash", "config.yaml")
+    acts = {a["title"]: a for a in conf["actions"]}
+    add, rem = acts["Spieler freischalten · Minecraft"], acts["Spieler entfernen · Minecraft"]
+    assert add["acls"] == ["spiel_mc"] and rem["acls"] == ["leitung_mc"], (add, rem)
+    assert add["arguments"][0]["type"] == "regex:[A-Za-z0-9_]{3,16}", add
+    assert add["exec"][-4:] == ["whitelist", "mc", "add", "{{ spielername }}"], add["exec"]
+    form = acts["Alle Einstellungen · Minecraft"]
+    assert {a["name"] for a in form["arguments"]} >= {"s_level", "s_difficulty"} and form["acls"] == ["leitung_mc"]
+    assert "Einstellungen · Minecraft" not in acts, "Minecraft hat keine Einstellungen für alle"
+    wj = json.loads(read(root, "generated", "watcher.json"))
+    mc = [g for g in wj["games"] if g["name"] == "mc"][0]
+    assert mc["query"] == {"type": "minecraft", "port": 25565} and mc["map_key"] == "LEVEL", mc
+
+    def mut(key, val):
+        def f(g):
+            [x for x in g["games"] if x["name"] == "mc"][0][key] = val
+        return f
+    expect_invalid(env, root, mut("whitelist", "bedrock"), "whitelist kennt nur")
+    expect_invalid(env, root, mut("map_key", "level; rm"), "map_key")
+    expect_invalid(env, root, mut("query", {"type": "minecraft"}), "query.port")
+    expect_invalid(env, root, mut("settings", [{"key": "OPS", "title": "Ops", "choices": ["x"]}]),
+                   "nicht über das Dashboard")
+
+    # Whitelist in-process, Mojang-Abfrage ersetzt
+    os.environ.update(STACK_ROOT=root, GS_NO_DOCKER="1", GS_DASHBOARD_DIR=env["GS_DASHBOARD_DIR"])
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    import argparse
+    import contextlib
+    import io
+    import gs
+    profiles = {"notch": ("Notch", "069a79f4-44e9-4726-a5be-fca90e38aaf5"),
+                "jeb_": ("jeb_", "853c80ef-3c37-49fd-aa49-938b674adae6")}
+    gs.mc_lookup = lambda n: profiles.get(n.lower())
+    data = tempfile.mkdtemp(prefix="mcdata-")
+    envp = os.path.join(root, "stacks", "mc", ".env")
+    with open(envp, encoding="utf-8") as f:
+        text = f.read().replace("SERVERFILES_DIR=/mnt/cache/appdata/mc", f"SERVERFILES_DIR={data}")
+    with open(envp, "w", encoding="utf-8") as f:
+        f.write(text)
+
+    def wl(op, player=None, fail=False):
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                gs.cmd_whitelist(argparse.Namespace(name="mc", op=op, player=player))
+        except SystemExit as e:
+            assert fail and e.code, out.getvalue()
+            return out.getvalue()
+        assert not fail, f"hätte fehlschlagen sollen: {out.getvalue()}"
+        return out.getvalue()
+    try:
+        assert "Noch niemand" in wl("list")
+        assert "Gilt ab dem nächsten Start" in wl("add", "notch")  # Schreibweise kommt von Mojang
+        assert "WHITELIST=Notch\n" in read(envp)
+        assert "schon freigeschaltet" in wl("add", "NOTCH")
+        assert "gibt es nicht" in wl("add", "Niemand123", fail=True)
+        wl("add", "a;b", fail=True)
+        wl("remove", "jeb_", fail=True)
+        with open(os.path.join(data, "whitelist.json"), "w") as f:
+            f.write("[]")
+        wl("add", "jeb_")
+        assert "WHITELIST=Notch,jeb_\n" in read(envp)
+        assert json.loads(read(data, "whitelist.json")) == [{"uuid": profiles["jeb_"][1], "name": "jeb_"}]
+        assert "Notch, jeb_" in wl("list")
+        wl("remove", "NOTCH")
+        assert "WHITELIST=jeb_\n" in read(envp) and os.stat(envp).st_mode & 0o777 == 0o600
+        wl("remove", "jeb_")
+        assert "WHITELIST=\n" in read(envp) and json.loads(read(data, "whitelist.json")) == []
+        # Der Spielserver darf whitelist.json nicht auf fremde Dateien umbiegen können
+        victim = os.path.join(data, "opfer.txt")
+        with open(victim, "w") as f:
+            f.write("bleibt")
+        os.unlink(os.path.join(data, "whitelist.json"))
+        os.symlink(victim, os.path.join(data, "whitelist.json"))
+        wl("add", "notch")
+        assert read(victim) == "bleibt", "Symlink wurde verfolgt"
+        os.unlink(os.path.join(data, "whitelist.json"))
+        os.link(victim, os.path.join(data, "whitelist.json"))
+        wl("remove", "notch")
+        assert read(victim) == "bleibt", "Hardlink wurde bearbeitet"
+        gs.mc_lookup = lambda n: (_ for _ in ()).throw(RuntimeError("offline"))
+        assert "nicht erreichbar" in wl("add", "jeb_", fail=True)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(out):
+                gs.cmd_whitelist(argparse.Namespace(name="ark", op="list", player=None))
+            raise AssertionError("ARK hat keine Whitelist")
+        except SystemExit:
+            assert "hat keine Whitelist" in out.getvalue(), out.getvalue()
+    finally:
+        shutil.rmtree(data)
+    print("Minecraft: ok")
+
+
+def test_access(root, env):
+    """Rechte pro Spiel, Spielleitung, Admin-Aktionen des Dashboards."""
+    for u in ("Dennis", "Max"):
+        run(env, "set-user", u, "players", HASH)
+    run(env, "set-access", "mc", "Dennis", "leitung")
+    run(env, "set-access", "ark", "Max", "aus")
+    assert "Admin" in run(env, "set-access", "ark", "Chefin", "aus", ok=False).stderr
+    run(env, "set-access", "ark", "Niemand", "aus", ok=False)
+    run(env, "set-access", "ark", "Max", "chef", ok=False)
+    games = {g["name"]: g for g in load(root, "games.yml")["games"]}
+    assert games["mc"]["leaders"] == ["Dennis"] and games["ark"]["hidden_for"] == ["Max"], games
+    cfg = load(root, "dash", "config.yaml")
+    acl = {a["name"]: a for a in cfg["accessControlLists"]}
+    assert acl["leitung_mc"]["matchUsernames"] == ["Dennis"] and acl["leitung_mc"]["matchUsergroups"] == ["admins"]
+    assert "Max" not in acl["spiel_ark"]["matchUsernames"] and "Dennis" in acl["spiel_ark"]["matchUsernames"]
+    assert acl["spiel_ark"]["matchUsergroups"] == ["admins"]
+    assert acl["spiel_mc"]["matchUsergroups"] == ["players", "admins"], "ohne Ausnahmen sehen alle das Spiel"
+    out = run(env, "show-access").stdout
+    assert "Spielleitung: Dennis" in out and "Sieht das Spiel nicht: Max" in out, out
+    run(env, "set-access", "mc", "Dennis", "spieler")
+    assert "leaders" not in [g for g in load(root, "games.yml")["games"] if g["name"] == "mc"][0]
+
+    # Server-Infos: Spieler sehen kein Admin-Passwort
+    out = run(env, "info", "ark", "spieler").stdout
+    assert "Server-Passwort" in out and "Admin-Passwort" not in out and "<VPS-Adresse>:27015" in out, out
+    out = run(env, "info", "ark", "leitung").stdout
+    assert "Admin-Passwort (im Spiel):" in out and "Dino-Level: 5.0" in out, out
+    run(env, "accept", "mc")
+    assert "EULA=TRUE\n" in read(root, "stacks", "mc", ".env")
+    run(env, "accept", "ark", ok=False)
+
+    # Benutzerverwaltung im Dashboard
+    e = dict(env, PASSWORT="langespasswort1", WIEDERHOLEN="langespasswort1", OT_USERNAME="Chefin")
+    run(e, "dash-add-user", "Lena", "players")
+    run(e, "dash-add-user", "Lena", "players", ok=False)
+    run(dict(e, WIEDERHOLEN="anders123456"), "dash-add-user", "Tom", "players", ok=False)
+    run(dict(e, PASSWORT="kurz", WIEDERHOLEN="kurz"), "dash-add-user", "Tom", "players", ok=False)
+    assert "selbst" in run(e, "dash-del-user", "Chefin", ok=False).stderr
+    assert "letzte Admin" in run(dict(e, OT_USERNAME="Lena"), "dash-del-user", "Chefin", ok=False).stderr
+    run(e, "dash-del-user", "Lena")
+
+    # Server anlegen und entfernen wie aus dem Dashboard
+    p = run(env, "dash-add-game", "minecraft", "mc2")
+    assert "25566/tcp" in p.stdout and "Minecraft-EULA akzeptieren" in p.stdout, p.stdout
+    titles = [a["title"] for a in load(root, "dash", "config.yaml")["actions"]]
+    assert "Start Minecraft (mc2)" in titles, titles
+    assert "genau" in run(env, "dash-remove-game", "mc2", "mc", ok=False).stderr
+    run(env, "dash-remove-game", "mc2", "mc2")
+    assert "Start Minecraft (mc2)" not in [a["title"] for a in load(root, "dash", "config.yaml")["actions"]]
+
+    # template-update: alter ARK-Stack (Version 1) bekommt die neuen Einstellungen
+    envp = os.path.join(root, "stacks", "ark", ".env")
+    old = [ln for ln in read(envp).splitlines(True)
+           if not ln.startswith(("GAME_PORT=", "QUERY_PORT=", "MAX_PLAYERS=", "DIFFICULTY=", "GAME_PARAMS="))]
+    old.append("GAME_PARAMS=?MaxPlayers=12?AllowFlyerCarryPvE=True\n")
+    with open(envp, "w") as f:
+        f.writelines(old)
+    with open(os.path.join(root, "stacks", "ark", "docker-compose.yml"), "w") as f:
+        f.write("# alt\n")
+
+    def strip(g):
+        a = [x for x in g["games"] if x["name"] == "ark"][0]
+        for k in ("settings", "info"):
+            a.pop(k, None)
+
+    g = load(root, "games.yml")
+    strip(g)
+    dump(g, root, "games.yml")
+    p = run(env, "template-update", "ark")
+    new_env = read(envp)
+    assert "MAX_PLAYERS=12\n" in new_env and "GAME_PARAMS=?AllowFlyerCarryPvE=True\n" in new_env, new_env
+    assert "GAME_PORT=7777\n" in new_env and "DIFFICULTY=5.0\n" in new_env and "MAP=TheIsland\n" in new_env, new_env
+    assert "?OverrideOfficialDifficulty=" in read(root, "stacks", "ark", "docker-compose.yml")
+    ark = [x for x in load(root, "games.yml")["games"] if x["name"] == "ark"][0]
+    assert ark["ports"] == ["7777-7778/udp", "27015/udp"] and any(s["key"] == "XP_MULT" for s in ark["settings"])
+    assert ark["hidden_for"] == ["Max"], "Zugriffsrechte bleiben beim Update erhalten"
+    assert any(d.startswith(".vorher-") for d in os.listdir(os.path.join(root, "stacks", "ark")))
+    assert os.stat(envp).st_mode & 0o777 == 0o600
+    run(env, "generate")
+    print("Zugriff und Verwaltung: ok")
+
+
+def test_mc_query():
+    """Statusabfrage gegen einen Test-Server: gültige Antwort, Müll und übergroße Antworten."""
+    import socket
+    import threading
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    os.environ.setdefault("STACK_ROOT", "/tmp")
+    import watcher
+
+    def serve(payload):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+
+        def run_once():
+            c, _ = srv.accept()
+            c.recv(1024)
+            c.sendall(payload)
+            c.close()
+            srv.close()
+        threading.Thread(target=run_once, daemon=True).start()
+        return srv.getsockname()[1]
+
+    def packet(text):
+        body = b"\x00" + watcher.mc_varint(len(text)) + text
+        return watcher.mc_varint(len(body)) + body
+    ok = json.dumps({"version": {"name": "26.3"}, "players": {"online": 3, "max": 10}}).encode()
+    port = serve(packet(ok))
+    assert watcher.query({"ip": "127.0.0.1", "query": {"type": "minecraft", "port": port}}) == (3, None)
+    for bad in (b"\xff\xff\xff\xff\x0f", watcher.mc_varint(10 ** 7) + b"x", packet(b"kein json"), b""):
+        port = serve(bad)
+        assert watcher.query({"ip": "127.0.0.1", "query": {"type": "minecraft", "port": port}}) == (None, None)
+    print("Minecraft-Abfrage: ok")
+
+
+def main():
+    root = tempfile.mkdtemp(prefix="gsroot-")
+    try:
+        env = dict(os.environ, STACK_ROOT=root, GS_HOME=REPO, GS_DASHBOARD_DIR=os.path.join(root, "dash"),
+                   GAMEDATA_ROOT="/mnt/cache/appdata", GS_NO_DOCKER="1")
+        test_generator(root, env)
+        test_self_passwd(root, env)
+        test_watcher_logic()
+        test_minecraft(root, env)
+        test_beamng(root, env)
+        test_access(root, env)
+        test_vps(root, env)
+        test_template_admin(root, env)
+        test_ram(root, env)
+        test_mc_query()
+        test_game_sh(root)
+        print("Alle Tests bestanden")
+    finally:
+        shutil.rmtree(root)
+
+
+if __name__ == "__main__":
+    main()

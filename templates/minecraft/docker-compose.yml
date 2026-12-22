@@ -1,0 +1,56 @@
+# Minecraft Java Edition (ghcr.io/itzg/minecraft-server)
+services:
+  game:
+    image: ghcr.io/itzg/minecraft-server:stable
+    container_name: ${STACK_NAME}
+    # Kein Autostart: der Watcher stoppt den Server, Freunde starten ihn über das Dashboard.
+    restart: "no"
+    stop_grace_period: 90s
+    # Obergrenze für den Arbeitsspeicher, siehe MEM_LIMIT in .env (leer = unbegrenzt)
+    mem_limit: ${MEM_LIMIT:-0}
+    memswap_limit: ${MEM_LIMIT:-0}
+    environment:
+      EULA: ${EULA}
+      TYPE: ${TYPE}
+      VERSION: ${VERSION}
+      MEMORY: ${MEMORY}
+      SERVER_PORT: ${SERVER_PORT}
+      MOTD: ${MOTD}
+      MAX_PLAYERS: ${MAX_PLAYERS}
+      DIFFICULTY: ${DIFFICULTY}
+      MODE: ${MODE}
+      LEVEL: ${LEVEL}
+      SEED: ${SEED}
+      VIEW_DISTANCE: ${VIEW_DISTANCE}
+      # Nur echte Minecraft-Konten, nur freigeschaltete Spieler.
+      # Die Liste in .env ist maßgeblich und wird bei jedem Start übernommen.
+      ONLINE_MODE: "TRUE"
+      ENABLE_WHITELIST: "TRUE"
+      ENFORCE_WHITELIST: "TRUE"
+      WHITELIST: ${WHITELIST}
+      EXISTING_WHITELIST_FILE: SYNCHRONIZE
+      OPS: ${OPS}
+      EXISTING_OPS_FILE: SYNCHRONIZE
+      # Beim Stoppen speichert der Server die Welt, dafür bekommt er bis zu 60 s
+      STOP_DURATION: "60"
+      ENABLE_ROLLING_LOGS: "TRUE"
+      TZ: Europe/Berlin
+      UID: "99"
+      GID: "100"
+    volumes:
+      - ${SERVERFILES_DIR}:/data
+    networks:
+      games:
+        ipv4_address: ${GAME_IP}
+    labels:
+      gs.game: ${STACK_NAME}
+    # Härtung: keine Rechteausweitung, keine Raw-Sockets
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - NET_RAW
+
+networks:
+  games:
+    external: true
+    name: gs_games

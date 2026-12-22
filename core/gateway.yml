@@ -1,0 +1,31 @@
+# WireGuard-Gateway. Wird vom Steuer-Container gestartet, nicht von Hand.
+# Variablen kommen aus <STACK_ROOT>/generated/core.env.
+name: gameserver-stack
+services:
+  gateway:
+    # Fest gepinnt; neue Versionen kommen mit einem Release von gameserver-stack (Dependabot).
+    image: lscr.io/linuxserver/wireguard:1.0.20260223-r0-ls132@sha256:46c207bbe7dfaec357eba677f9a636df0f0619a692323a88ba077f803328235c
+    container_name: gs-gateway
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      net.ipv4.conf.all.src_valid_mark: 1
+      net.ipv4.ip_forward: 1
+    environment:
+      PUID: "99"
+      PGID: "100"
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - ${STACK_ROOT}/wireguard:/config/wg_confs
+      - ${STACK_ROOT}/generated/gateway:/config/forward:ro
+    networks:
+      games:
+        ipv4_address: ${GATEWAY_IP}
+    labels:
+      gs.role: gateway
+    restart: unless-stopped
+
+networks:
+  games:
+    external: true
+    name: ${GAMES_NETWORK}

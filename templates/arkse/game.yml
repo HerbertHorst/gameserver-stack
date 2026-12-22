@@ -1,0 +1,92 @@
+title: ARK Survival Evolved
+ports:
+  - "{GAME_PORT}-{GAME_PORT+1}/udp"
+  - "{QUERY_PORT}/udp"
+# RCON (27020/tcp) absichtlich nicht freigegeben
+query:
+  type: a2s
+  port: "{QUERY_PORT}"
+# Schrittweite, wenn die Standard-Ports schon belegt sind (zweiter ARK-Server)
+port_vars:
+  GAME_PORT: 2
+  QUERY_PORT: 1
+# Für "gs template-update": Werte, die früher in GAME_PARAMS standen
+managed_params:
+  Port: GAME_PORT
+  QueryPort: QUERY_PORT
+  MaxPlayers: MAX_PLAYERS
+  ServerPVE: PVE
+  ShowMapPlayerLocation: MAP_POSITION
+  ServerCrosshair: CROSSHAIR
+idle_minutes: 15
+info:
+  - title: Beitreten (als Steam-Favorit hinzufügen)
+    value: "{HOST}:{QUERY_PORT}"
+  - title: Server-Passwort
+    key: SRV_PWD
+  - title: Admin-Passwort (im Spiel)
+    key: SRV_ADMIN_PWD
+    role: leitung
+settings:
+  - key: MAP
+    title: Map
+    choices: [TheIsland, TheCenter, ScorchedEarth_P, Ragnarok, Aberration_P, Extinction, Valguero_P, Genesis, CrystalIsles, Gen2, LostIsland, Fjordur]
+  - key: MAX_PLAYERS
+    title: Max. Spieler
+    role: leitung
+    choices: ["4", "6", "8", "10", "12", "16", "20", "30", "40", "70"]
+  - key: DIFFICULTY
+    title: Dino-Level
+    role: leitung
+    choices:
+      - {value: "1.0", title: bis Level 30}
+      - {value: "2.0", title: bis Level 60}
+      - {value: "3.0", title: bis Level 90}
+      - {value: "4.0", title: bis Level 120}
+      - {value: "5.0", title: bis Level 150 (wie offiziell)}
+  - key: XP_MULT
+    title: Erfahrung (XP)
+    role: leitung
+    choices: [{value: "1.0", title: 1x}, {value: "1.5", title: 1.5x}, {value: "2.0", title: 2x}, {value: "3.0", title: 3x}, {value: "5.0", title: 5x}, {value: "10.0", title: 10x}]
+  - key: TAMING_MULT
+    title: Zähmen
+    role: leitung
+    choices: [{value: "1.0", title: 1x}, {value: "2.0", title: 2x}, {value: "3.0", title: 3x}, {value: "5.0", title: 5x}, {value: "10.0", title: 10x}, {value: "20.0", title: 20x}]
+  - key: HARVEST_MULT
+    title: Ernten
+    role: leitung
+    choices: [{value: "1.0", title: 1x}, {value: "2.0", title: 2x}, {value: "3.0", title: 3x}, {value: "5.0", title: 5x}, {value: "10.0", title: 10x}]
+  - key: DAYCYCLE
+    title: Tageslänge
+    role: leitung
+    choices: [{value: "0.5", title: doppelt so lang}, {value: "1.0", title: normal}, {value: "2.0", title: halb so lang}]
+  - key: PVE
+    title: Nur PvE (Spieler können sich nicht angreifen)
+    role: leitung
+    type: bool
+    values: ["True", "False"]
+  - key: MAP_POSITION
+    title: Eigene Position auf der Karte anzeigen
+    role: leitung
+    type: bool
+    values: ["True", "False"]
+  - key: CROSSHAIR
+    title: Fadenkreuz anzeigen
+    role: leitung
+    type: bool
+    values: ["True", "False"]
+  - key: SERVER_NAME
+    title: Servername
+    role: leitung
+    type: text
+    pattern: "[A-Za-z0-9_.-]{3,40}"
+  - key: SRV_PWD
+    title: Server-Passwort
+    role: leitung
+    type: text
+    pattern: "[A-Za-z0-9_-]{0,32}"
+  - key: SRV_ADMIN_PWD
+    title: Admin-Passwort
+    role: leitung
+    type: secret
+    pattern: "[A-Za-z0-9_-]{8,32}"

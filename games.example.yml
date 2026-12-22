@@ -1,0 +1,47 @@
+# Zentrale Konfiguration. Liegt nach dem ersten Start als games.yml im Projektordner.
+# Spiele fügst du mit "gs add-game <name> <vorlage>" hinzu, Änderungen aktivierst du mit "gs apply".
+
+gateway:
+  # Adresse des Gateways im WireGuard-Tunnel
+  tunnel_ip: 10.10.10.2
+  # Tunnel-IP des VPS
+  vps_tunnel_ip: 10.10.10.1
+  # Öffentliches Interface auf dem VPS. "auto" erkennt es über die Default-Route.
+  vps_public_if: auto
+  # Feste IP des Gateway-Containers im Docker-Netz gs_games
+  ip: 172.30.0.2
+  # Öffentliche Adresse des VPS (IP oder Domain). Steht im Dashboard unter "Server-Infos".
+  # Setzt das Dashboard beim Einrichten der VPS-Verbindung.
+  public_host: ""
+  # Name, unter dem Caddy auf dem VPS das Dashboard per HTTPS ausliefert ("" = nur im Heimnetz).
+  # Setzt das Dashboard beim Einrichten der VPS-Verbindung.
+  dashboard_domain: ""
+  # Port-Bereiche, die der VPS einmalig in den Tunnel weiterleitet. Neue Server bekommen Ports
+  # daraus, ohne dass auf dem VPS etwas geändert werden muss. Wer die Liste ändert, muss den
+  # Befehl für den VPS erneut ausführen (Dashboard, Verwaltung) und die Bereiche in der Firewall
+  # des Anbieters freigeben.
+  public_ports:
+    - 7777-7799/udp     # ARK
+    - 8766-8775/udp     # The Forest
+    - 25565-25574/tcp   # Minecraft
+    - 27015-27050/udp   # Steam-Abfragen, Garry's Mod, The Forest
+    - 30814-30823/tcp   # BeamNG.drive (BeamMP)
+    - 30814-30823/udp   # BeamNG.drive (BeamMP)
+
+network:
+  # Subnetz des Docker-Netzes gs_games. Spiele bekommen Adressen ab .10.
+  subnet: 172.30.0.0/24
+
+dashboard:
+  title: Gameserver
+  # Feste IP des Steuer-Containers im Docker-Netz. Der VPS erreicht das Dashboard
+  # über den Tunnel: Caddy auf dem VPS -> 10.10.10.2:1337 -> Gateway -> diese IP.
+  ip: 172.30.0.3
+
+watcher:
+  # Abfrage-Intervall in Sekunden (10 bis 600)
+  interval_seconds: 30
+  # Minuten ohne Spieler, nach denen ein Server gestoppt wird (pro Spiel überschreibbar)
+  default_idle_minutes: 15
+
+games: []

@@ -1,0 +1,21 @@
+title: The Forest
+ports:
+  - "{STEAM_PORT}/udp"
+  - "{GAME_PORT}/udp"
+  - "{QUERY_PORT}/udp"
+query:
+  type: a2s
+  port: "{QUERY_PORT}"
+port_vars:
+  STEAM_PORT: 1
+  GAME_PORT: 2
+  QUERY_PORT: 2
+idle_minutes: 15
+info:
+  - title: Beitreten (als Steam-Favorit hinzufügen)
+    value: "{HOST}:{QUERY_PORT}"
+settings:
+  - key: DIFFICULTY
+    title: Schwierigkeit
+    role: leitung
+    choices: [{value: Peaceful, title: Friedlich}, {value: Normal, title: Normal}, {value: Hard, title: Schwer}]

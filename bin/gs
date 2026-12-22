@@ -1,0 +1,97 @@
+#!/bin/bash
+# Verwaltung im Steuer-Container. Auf Unraid: docker exec -it gameserver-stack gs <befehl>
+set -euo pipefail
+PY=/opt/gs/venv/bin/python
+APP=/opt/gs/app/gs.py
+ROOT="${STACK_ROOT:?STACK_ROOT fehlt}"
+export GS_DASHBOARD_DIR="${GS_DASHBOARD_DIR:-${ROOT%/}/generated/dashboard}"
+VERSION="$(cat /opt/gs/VERSION 2>/dev/null || echo dev)"
+
+usage() {
+  cat <<USAGE
+gameserver-stack $VERSION
+
+Verwendung: gs <befehl>
+
+  apply                        Änderungen an games.yml und stacks/*/.env aktivieren
+  status                       Zustand von Gateway und Spielen
+  start | stop | restart <spiel>  Spiel steuern, wie die Dashboard-Knöpfe
+  whitelist <spiel> add|remove|list [name]  Minecraft-Spieler freischalten oder entfernen
+  add-game <name> <vorlage>    Neues Spiel anlegen, z.B.: gs add-game gmod garrysmod
+                               (freie Ports werden automatisch gewählt; --ram 8 setzt die RAM-Grenze
+                               in GB, Standard 16; --apply aktiviert sofort)
+  ram <spiel> <GB>             RAM-Grenze ändern, 0 = keine Grenze (ein laufender Server startet neu)
+  remove-game <name>           Spiel entfernen (Spieldaten bleiben)
+  template-update <spiel>      Spiel auf den Stand seiner Vorlage bringen (neue Einstellungen)
+  info <spiel>                 Adresse, Passwörter und Einstellungen anzeigen
+  access                       Zeigen, wer welches Spiel sieht und leitet
+  access <spiel> <benutzer> spieler|leitung|aus   Zugriff festlegen
+  list                         Angelegte Spiele
+  templates                    Verfügbare Vorlagen
+  user add <name> [gruppe]     Dashboard-Benutzer anlegen oder Passwort setzen (players | admins)
+  user del <name>              Dashboard-Benutzer löschen
+  users                        Benutzer auflisten
+  vps-command                  Befehl ausgeben, der den VPS einrichtet (nach "VPS verbinden" im Dashboard)
+  vps-check                    Tunnel, Domain und HTTPS-Zugang des Dashboards prüfen
+  vps-setup <ip> <port> sslip|domain|aus [domain] [1]
+                               VPS-Verbindung einrichten wie im Dashboard (1 = neue Schlüssel)
+  vps-rules                    nur das Weiterleitungs-Skript für den VPS ausgeben
+  logs [gateway]               Log des Steuer-Containers bzw. des Gateways
+  generate                     Nur Dateien erzeugen, nichts starten
+  cleanup-v1                   Dateien der alten Version 1 aus dem Projektordner löschen
+  version                      Version anzeigen
+USAGE
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  apply) "$PY" "$APP" sync ;;
+  generate) "$PY" "$APP" generate ;;
+  add-game|remove-game|list|templates|vps-rules|vps-command|vps-check|template-update) "$PY" "$APP" "$cmd" "$@" ;;
+  vps-setup) "$PY" "$APP" vps-setup -- "$@" ;;
+  info) [ $# -ge 1 ] || { usage; exit 1; }; "$PY" "$APP" info "$1" leitung ;;
+  access)
+    if [ $# -eq 0 ]; then "$PY" "$APP" show-access; else [ $# -eq 3 ] || { usage; exit 1; }; "$PY" "$APP" set-access "$@"; fi
+    ;;
+  start|stop|restart) [ $# -ge 1 ] || { usage; exit 1; }; /opt/gs/bin/game.sh "$cmd" "$1" ;;
+  whitelist) [ $# -ge 2 ] || { usage; exit 1; }; /opt/gs/bin/game.sh whitelist "$@" ;;
+  ram) [ $# -eq 2 ] || { usage; exit 1; }; /opt/gs/bin/game.sh ram "$1" "$2" ;;
+  status)
+    docker ps -a --filter "name=^gs-gateway$" --format 'table {{.Names}}\t{{.Status}}'
+    docker ps -a --filter "label=gs.game" --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
+    ;;
+  user)
+    sub="${1:-}"; name="${2:-}"; group="${3:-players}"
+    [ -n "$name" ] || { usage; exit 1; }
+    case "$sub" in
+      add)
+        "$PY" "$APP" check-user "$name" "$group"
+        IFS= read -rs -p "Passwort für $name (mindestens 10 Zeichen): " pw; echo
+        IFS= read -rs -p "Wiederholen: " pw2; echo
+        [ "$pw" = "$pw2" ] || { echo "Passwörter stimmen nicht überein"; exit 1; }
+        hash="$(printf '%s' "$pw" | "$PY" "$APP" hash)"
+        unset pw pw2
+        "$PY" "$APP" set-user "$name" "$group" "$hash"
+        ;;
+      del) "$PY" "$APP" del-user "$name" ;;
+      *) usage; exit 1 ;;
+    esac
+    ;;
+  users) "$PY" "$APP" list-users ;;
+  logs)
+    if [ "${1:-}" = "gateway" ]; then docker logs --tail 100 gs-gateway; else docker logs --tail 100 "$(hostname)"; fi
+    ;;
+  cleanup-v1)
+    old=(gs core templates .env .env.example users.yml.example README.md .gitignore)
+    echo "Folgende Dateien der Version 1 werden aus $ROOT gelöscht:"
+    for f in "${old[@]}"; do if [ -e "$ROOT/$f" ]; then echo "  $f"; fi; done
+    [ -f "$ROOT/wireguard/wg0.conf" ] || { echo "Abbruch: wireguard/wg0.conf fehlt noch, der Schlüssel liegt nur in core/."; exit 1; }
+    read -r -p "Wirklich löschen? (ja/nein) " a
+    [ "$a" = "ja" ] || { echo "Nichts gelöscht."; exit 0; }
+    for f in "${old[@]}"; do rm -rf "${ROOT:?}/$f"; done
+    echo "Aufgeräumt."
+    ;;
+  version) echo "$VERSION" ;;
+  help|-h|--help) usage ;;
+  *) echo "Unbekannter Befehl: $cmd"; usage; exit 1 ;;
+esac

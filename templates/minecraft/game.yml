@@ -1,0 +1,46 @@
+title: Minecraft
+# Java Edition (PC)
+ports:
+  - "{SERVER_PORT}/tcp"
+# RCON (25575/tcp) bleibt absichtlich zu, das Dashboard spricht es nur intern an
+query:
+  type: minecraft
+  port: "{SERVER_PORT}"
+port_vars:
+  SERVER_PORT: 1
+# Im Dashboard steht bei "Map" der Name der aktiven Welt
+map_key: LEVEL
+idle_minutes: 10
+# Dashboard-Knöpfe zum Freischalten von Spielern (Whitelist)
+whitelist: minecraft
+accept:
+  key: EULA
+  title: Minecraft-EULA akzeptieren
+  url: https://aka.ms/MinecraftEULA
+info:
+  - title: Beitreten (Multiplayer, Server hinzufügen)
+    value: "{HOST}:{SERVER_PORT}"
+  - title: Version
+    key: VERSION
+hint: "Vor dem ersten Start im Dashboard die Minecraft-EULA akzeptieren oder in stacks/__NAME__/.env EULA=TRUE setzen (https://aka.ms/MinecraftEULA). Spieler schaltest du im Dashboard frei."
+settings:
+  - key: DIFFICULTY
+    title: Schwierigkeit
+    role: leitung
+    choices: [peaceful, easy, normal, hard]
+  - key: MODE
+    title: Spielmodus
+    role: leitung
+    choices: [survival, creative, adventure]
+  - key: LEVEL
+    title: Welt
+    role: leitung
+    choices: [world, welt2, welt3, kreativ]
+  - key: MAX_PLAYERS
+    title: Max. Spieler
+    role: leitung
+    choices: ["4", "6", "8", "10", "15", "20"]
+  - key: VIEW_DISTANCE
+    title: Sichtweite
+    role: leitung
+    choices: [{value: "6", title: 6 Chunks (schont den Server)}, {value: "8", title: 8 Chunks}, {value: "10", title: 10 Chunks}, {value: "12", title: 12 Chunks}, {value: "16", title: 16 Chunks}]

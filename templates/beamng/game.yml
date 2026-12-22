@@ -1,0 +1,94 @@
+title: BeamNG.drive (BeamMP)
+# Mehrspieler-Server für BeamNG.drive über die Mod BeamMP. Spieler brauchen BeamNG.drive und den
+# kostenlosen BeamMP-Launcher (https://beammp.com).
+ports:
+  - "{GAME_PORT}/tcp"
+  - "{GAME_PORT}/udp"
+# BeamMP hat keine Statusabfrage. Jeder verbundene Spieler hält eine TCP-Verbindung zum Server offen,
+# die zählt der Watcher.
+query:
+  type: tcpconn
+  port: "{GAME_PORT}"
+port_vars:
+  GAME_PORT: 1
+# Eine eingetragene Mod-Karte hat Vorrang vor der Auswahl
+map_key: [MOD_MAP, MAP]
+idle_minutes: 10
+require:
+  - key: AUTH_KEY
+    title: der BeamMP-Schlüssel (AuthKey)
+    hint: "Kostenlos auf https://keymaster.beammp.com holen (Anmeldung mit Discord, dann Keys und das grüne Plus) und im Dashboard unter Alle Einstellungen eintragen."
+info:
+  - title: Beitreten (BeamMP-Launcher, Direct Connect) IP
+    value: "{HOST}"
+  - title: Port
+    value: "{GAME_PORT}"
+  - title: Mods (.zip, nicht entpacken) in diesen Ordner
+    value: "{SERVERFILES_DIR}/Resources/Client"
+    role: leitung
+  - title: Server-Plugins (Lua) in Unterordner von
+    value: "{SERVERFILES_DIR}/Resources/Server"
+    role: leitung
+hint: "Vor dem ersten Start den BeamMP-Schlüssel von https://keymaster.beammp.com eintragen: im Dashboard unter Alle Einstellungen oder in stacks/__NAME__/.env bei AUTH_KEY."
+settings:
+  - key: MAP
+    title: Karte
+    choices:
+      - {value: west_coast_usa, title: West Coast USA (Stadt und Highway)}
+      - {value: east_coast_usa, title: East Coast USA}
+      - {value: italy, title: Italy}
+      - {value: utah, title: Utah (Wüste)}
+      - {value: johnson_valley, title: Johnson Valley (Offroad)}
+      - {value: jungle_rock_island, title: Jungle Rock Island}
+      - {value: small_island, title: Small Island}
+      - {value: hirochi_raceway, title: Hirochi Raceway (Rennstrecke)}
+      - {value: automation_test_track, title: Automation Test Track}
+      - {value: industrial, title: Industrial Site}
+      - {value: driver_training, title: Driver Training}
+      - {value: derby, title: Derby-Arenen}
+      - {value: snowy_mountain, title: Snowy Mountain}
+      - {value: gridmap_v2, title: Grid Map (Testgelände)}
+      - {value: smallgrid, title: Small Grid (leer, schont schwache PCs)}
+  - key: MOD_MAP
+    title: Mod-Karte (Ordnername)
+    role: leitung
+    type: text
+    pattern: "[A-Za-z0-9_.\\-]{0,40}"
+    description: "Leer = Karte aus der Auswahl. Für eine Karten-Mod die .zip nach {SERVERFILES_DIR}/Resources/Client legen (nicht entpacken) und hier den Ordnernamen eintragen, der in der .zip unter levels/ steht."
+  - key: MAX_CARS
+    title: Fahrzeuge pro Spieler (inkl. KI-Verkehr)
+    role: leitung
+    description: "In BeamMP startet jeder Spieler den KI-Verkehr selbst, im Spiel über das Verkehrs-Menü (Traffic). Jedes KI-Auto zählt dabei als eigenes Fahrzeug. Viel Verkehr belastet die PCs der Spieler, nicht den Server."
+    choices:
+      - {value: "1", title: 1 (nur das eigene Auto, kein KI-Verkehr)}
+      - {value: "2", title: 2 (eigenes Auto plus 1)}
+      - {value: "3", title: 3 (etwas Verkehr)}
+      - {value: "5", title: 5 (normaler Verkehr)}
+      - {value: "8", title: 8 (viel Verkehr)}
+      - {value: "12", title: 12 (sehr viel, braucht starke PCs)}
+      - {value: "20", title: 20 (Stresstest)}
+  - key: MAX_PLAYERS
+    title: Max. Spieler
+    role: leitung
+    choices: ["4", "6", "8", "10", "12", "16", "20"]
+  - key: PRIVATE
+    title: Privat (nicht in der öffentlichen BeamMP-Serverliste)
+    role: leitung
+    type: bool
+    description: "Auch privat kommt jeder mit IP und Port herein. Wer nicht gefunden werden will, lässt den Haken gesetzt."
+  - key: SERVER_NAME
+    title: Servername
+    role: leitung
+    type: text
+    pattern: "[A-Za-z0-9 _.:\\-]{3,40}"
+  - key: DESCRIPTION
+    title: Beschreibung
+    role: leitung
+    type: text
+    pattern: "[A-Za-z0-9 _.:\\-]{0,64}"
+  - key: AUTH_KEY
+    title: BeamMP-Schlüssel (AuthKey)
+    role: leitung
+    type: secret
+    pattern: "[A-Za-z0-9\\-]{36,36}"
+    description: "Kostenlos auf keymaster.beammp.com (Anmeldung mit Discord, Keys, grünes Plus). Ein Schlüssel gilt für einen gleichzeitig laufenden Server."

@@ -1,0 +1,34 @@
+# The Forest (ghcr.io/ich777/steamcmd:theforest, läuft über WINE).
+# Servername, Passwörter, Schwierigkeit: <SERVERFILES_DIR>/config/config.cfg
+services:
+  game:
+    image: ghcr.io/ich777/steamcmd:theforest
+    container_name: ${STACK_NAME}
+    restart: "no"
+    stop_grace_period: 90s
+    # Obergrenze für den Arbeitsspeicher, siehe MEM_LIMIT in .env (leer = unbegrenzt)
+    mem_limit: ${MEM_LIMIT:-0}
+    memswap_limit: ${MEM_LIMIT:-0}
+    environment:
+      GAME_ID: "556450"
+      GAME_PARAMS: "-serverSteamPort ${STEAM_PORT} -serverGamePort ${GAME_PORT} -serverQueryPort ${QUERY_PORT} -difficulty ${DIFFICULTY} ${EXTRA_PARAMS}"
+      UID: "99"
+      GID: "100"
+    volumes:
+      - ${STEAMCMD_DIR}:/serverdata/steamcmd
+      - ${SERVERFILES_DIR}:/serverdata/serverfiles
+    networks:
+      games:
+        ipv4_address: ${GAME_IP}
+    labels:
+      gs.game: ${STACK_NAME}
+    # Härtung: keine Rechteausweitung, keine Raw-Sockets
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - NET_RAW
+
+networks:
+  games:
+    external: true
+    name: gs_games
