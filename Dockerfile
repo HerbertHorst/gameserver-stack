@@ -1,5 +1,5 @@
 # Steuer-Container: OliveTin-Dashboard + Generator + Idle-Watcher + docker compose
-FROM jamesread/olivetin:3000.24.0@sha256:fc4c6cc4df8875393a66fc44a25eb1eb681f195f13a034fb9c60376a21035652
+FROM jamesread/olivetin:3000.24.1@sha256:7f691595bb181c23e78075f877f6e74d9433561aa93498ef6a4cf3a2f3d15fa7
 
 ARG GS_VERSION=dev
 USER root
