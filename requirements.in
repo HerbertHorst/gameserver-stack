@@ -1,4 +1,4 @@
-pyyaml==6.0.3
+pyyaml==6.0.5
 ruamel.yaml==0.18.17
 docker==7.1.0
 python-a2s==1.4.1
