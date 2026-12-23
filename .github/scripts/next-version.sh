@@ -4,7 +4,8 @@
 # VERSION enthält Haupt- und Nebenversion (z.B. 1.1). Die dritte Stelle zählt dieses Skript hoch:
 # das nächste freie v1.1.N. Ein Release entsteht bei einem Push auf main, wenn sich seit dem letzten
 # Release etwas geändert hat, das im Image landet. Reine Doku-Änderungen erzeugen keins, ebenso
-# Commits mit [skip release] in der Nachricht.
+# Commits mit [skip release] in der ersten Zeile der Nachricht (nur dort: im Text darunter darf
+# die Markierung erwähnt werden, ohne zu wirken).
 #
 # Eingaben (Umgebung): EVENT (github.event_name), REF (github.ref), MESSAGE (Commit-Nachricht).
 # Ausgabe: Zeilen version=… und release=true|false, wie für $GITHUB_OUTPUT.
@@ -29,7 +30,9 @@ if [ "${EVENT:-}" = "push" ] && [ "${REF:-}" = "refs/heads/main" ]; then
   if [ -z "$prev" ] || ! git diff --quiet "$prev" HEAD -- "${PATHS[@]}"; then
     release=true
   fi
-  case "${MESSAGE:-}" in *"[skip release]"*) release=false ;; esac
+  subject=${MESSAGE:-}
+  subject=${subject%%$'\n'*}
+  case "$subject" in *"[skip release]"*) release=false ;; esac
 fi
 
 echo "version=${version}"
