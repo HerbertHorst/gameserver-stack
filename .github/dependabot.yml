@@ -22,3 +22,11 @@ updates:
     groups:
       python:
         patterns: ["*"]
+  # Gateway-Image in core/docker-compose.yml
+  - package-ecosystem: docker-compose
+    directory: /core
+    schedule:
+      interval: monthly
+    groups:
+      gateway:
+        patterns: ["*"]

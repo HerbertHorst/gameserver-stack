@@ -59,7 +59,7 @@ VPS_INFO = os.path.join(GEN, "vps", "command.json")   # Befehl für den VPS, lie
 VPS_ENTITY = os.path.join(DASH_DIR, "entities", "vps.json")
 WATCHER_POKE = os.path.join(GEN, ".watcher-poke")     # weckt den Watcher sofort auf
 ADMIN_STAMP = os.path.join(GEN, ".template-admin")   # Stand von GS_ADMIN_USER/GS_ADMIN_PASSWORD
-CORE_COMPOSE = os.path.join(GS_HOME, "core", "gateway.yml")
+CORE_COMPOSE = os.path.join(GS_HOME, "core", "docker-compose.yml")
 PROJECT = "gameserver-stack"
 NETWORK = "gs_games"
 CONFIG_MARK = "# gameserver-stack: generiert aus games.yml und users.yml, nicht von Hand ändern"
@@ -510,6 +510,8 @@ def validate(cfg):
                         die(f"{where}: Vorschlag '{v}' bei {s['key']} passt nicht zum Muster")
                     if isinstance(c, dict) and "title" in c:
                         check_title(c["title"], f"{where}, Vorschlag bei {s['key']}")
+            if "version_of" in s and (s["version_of"] != "minecraft" or stype != "text"):
+                die(f"{where}: Einstellung {s['key']}: version_of kennt nur minecraft, bei type text")
             if "convar" in s or "gamemode" in s:
                 # Wird als Lua-Datei auf den Server geschrieben, daher nur feste Werte aus der Vorlage
                 if g.get("workshop") != "garrysmod" or stype not in ("choice", "bool"):
@@ -728,8 +730,9 @@ def settings_action_args(settings, stack_env, cfg, extra_suggestions=None):
         an = "s_" + st["key"].lower()
         if st.get("description"):
             st = dict(st, description=render_info(st["description"], stack_env, cfg))
+        have = {str(c["value"] if isinstance(c, dict) else c) for c in st.get("suggestions") or []}
         more = [v for v in (extra_suggestions or {}).get(st["key"], [])
-                if st.get("type") == "text" and re.fullmatch(st["pattern"], v)]
+                if st.get("type") == "text" and re.fullmatch(st["pattern"], v) and v not in have]
         if more:
             st = dict(st, suggestions=list(st.get("suggestions") or []) + more)
         args.append(setting_argument(st, stack_env.get(st["key"]), an))
@@ -813,6 +816,9 @@ def gen_dashboard(cfg, games, users):
         plain = [u for u in players if u not in leaders and u not in hidden]
         ws = load_workshop(n) if g.get("workshop") == "garrysmod" else []
         extra = {"MAP": sorted({m for e in ws if e["active"] for m in e["maps"]})}
+        for st in settings:
+            if st.get("version_of") == "minecraft":
+                extra[st["key"]] = minecraft_versions()
         if mine and plain:
             mit = acl_name("mit", g)
             ot["accessControlLists"].append({"name": mit, "matchUsernames": plain, "permissions": perms})
@@ -872,10 +878,14 @@ def gen_dashboard(cfg, games, users):
                               "Docker nur diesen Server. 0 = keine Grenze." + (f" Unraid hat etwa {total} GB." if total else "")}
     if tpl:
         server.append(action("Neuen Server anlegen", "🆕", "admins",
-                             python_cmd("dash-add-game", "{{ vorlage }}", "{{ name }}", "{{ ram }}"),
+                             python_cmd("dash-add-game", "{{ vorlage }}", "{{ name }}", "{{ ram }}", "{{ uebernehmen }}"),
                              1800, [{"name": "vorlage", "title": "Spiel", "choices": tpl},
                                     {"name": "name", "title": "Name", "type": f"regex:{GAME_RE.pattern}",
-                                     "description": name_desc}, dict(ram_arg)]))
+                                     "description": name_desc}, dict(ram_arg),
+                                    {"name": "uebernehmen", "title": "Vorhandene Spieldaten übernehmen",
+                                     "type": "checkbox", "default": "0",
+                                     "description": f"Nur ankreuzen, wenn in {DATA_ROOT}/<Name> schon ein Spielstand "
+                                                    "liegt, den dieser Server weiterführen soll."}]))
     if games:
         now = ", ".join(f"{g['name']} {ram_text(read_env(os.path.join(STACKS, g['name'], '.env')).get('MEM_LIMIT'))}"
                         for g in games)
@@ -968,6 +978,7 @@ def vps_fieldset(cfg, action, game_sh, ot):
              action("VPS verbinden", "🛰️", "admins",
                     python_cmd("vps-setup", "--", "{{ vps_ip }}", "{{ wg_port }}", "{{ dashboard }}", "{{ domain }}",
                                "{{ neue_schluessel }}"), 300, form),
+             action("Befehl für den VPS anzeigen", "📋", "admins", python_cmd("vps-command"), 30),
              action("Verbindung prüfen", "🩺", "admins", python_cmd("vps-check"), 60),
              action("Gateway neu starten", "🔁", "admins", [game_sh, "gateway", "restart"], 120)]
     return {"title": "VPS-Verbindung", "type": "fieldset", "entity": "vps", "cssClass": "gs-wide", "contents": items}
@@ -1442,8 +1453,13 @@ def sync_gateway(client):
         log("Gateway nicht gestartet: noch keine VPS-Verbindung. Im Dashboard unter Verwaltung "
             "auf 'VPS verbinden' klicken.")
         return False
-    os.chmod(WG_DIR, 0o700)
-    os.chmod(wg, 0o600)
+    # Schlüssel gehören root. Ältere Versionen ließen das Gateway als 99:100 laufen, das die Dateien
+    # dann an den Unraid-Standardbenutzer übergab.
+    for path in (WG_DIR, *(os.path.join(WG_DIR, f) for f in os.listdir(WG_DIR))):
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o700 if path == WG_DIR else 0o600)
+        with contextlib.suppress(OSError):
+            os.chown(path, 0, 0)
     text = read_text(wg) or ""
     missing = [w for w in ("up", "down")
                if not re.search(rf"(?m)^\s*Post{'Up' if w == 'up' else 'Down'}\s*=.*forward\.sh {w}\b", text)]
@@ -1806,6 +1822,16 @@ def cmd_add_game(args):
         sdir = os.path.join(STACKS, name)
         if os.path.exists(sdir):
             die(f"stacks/{name} existiert schon. Anderen Namen wählen oder den Ordner wegräumen.")
+        data = os.path.join(DATA_ROOT, name)
+        adopt = str(getattr(args, "adopt", "") or "") in ("1", "True", "true")
+        try:
+            used = os.path.isdir(data) and bool(os.listdir(data))
+        except OSError:
+            used = True
+        if (used or os.path.isfile(data)) and not adopt:
+            die(f"In {data} liegen schon Dateien, vielleicht von einem anderen Container oder einem früher "
+                f"entfernten Server. Der neue Server würde sie benutzen und verändern. Anderen Namen wählen oder, "
+                f"wenn genau das gewollt ist, 'Vorhandene Spieldaten übernehmen' ankreuzen (Konsole: --adopt).")
         ip = next_free_ip(cfg)
         gdef = load_yaml(os.path.join(tdir, "game.yml"))
         with open(os.path.join(tdir, ".env"), encoding="utf-8") as f:
@@ -1865,7 +1891,7 @@ def cmd_add_game(args):
             raise
     print(f"Server '{name}' ({title}) aus Vorlage '{template}' angelegt, IP {ip}.")
     print(f"Ports: {', '.join(ports)}" + (" (die Standard-Ports waren schon belegt)" if first else ""))
-    print(f"Spieldaten: {DATA_ROOT}/{name}")
+    print(f"Spieldaten: {DATA_ROOT}/{name}" + (" (vorhandene Dateien übernommen)" if used else ""))
     if limit is not None and uses_mem_limit(sdir):
         print(f"RAM-Grenze: {ram_text(limit)}." + ram_note(limit))
     elif mem is not None:
@@ -2433,6 +2459,79 @@ def check_setting(s, value):
     return value, (value or "(leer)")
 
 
+MC_VERSION_RE = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){1,2}")
+MC_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+MC_CACHE = os.path.join(GEN, "minecraft-versions.json")
+
+
+def version_tuple(v):
+    return tuple(int(x) for x in v.split(".")) if MC_VERSION_RE.fullmatch(v or "") else None
+
+
+def fetch_minecraft_versions():
+    import urllib.request
+    req = urllib.request.Request(MC_MANIFEST, headers={"User-Agent": "gameserver-stack"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        d = json.loads(r.read(8 * 1024 * 1024))
+    out = [v["id"] for v in d["versions"] if v.get("type") == "release" and MC_VERSION_RE.fullmatch(str(v.get("id")))]
+    return out[:15]
+
+
+def minecraft_versions():
+    """Vorschläge für die Minecraft-Version: die neuesten Veröffentlichungen laut Mojang, höchstens einmal
+    am Tag geholt. Ohne Internet bleibt die letzte Liste, eigene Eingaben gehen immer."""
+    cache = {}
+    with contextlib.suppress(OSError, ValueError):
+        cache = json.loads(read_text(MC_CACHE) or "{}")
+    cache = cache if isinstance(cache, dict) else {}
+    if os.environ.get("GS_OFFLINE") != "1" and time.time() - float(cache.get("tried") or 0) > 86400:
+        cache["tried"] = int(time.time())
+        try:
+            cache["versions"] = fetch_minecraft_versions()
+        except Exception as e:
+            log(f"Hinweis: Liste der Minecraft-Versionen nicht abrufbar ({e}), die bisherige bleibt.")
+        with contextlib.suppress(OSError):
+            write_file(MC_CACHE, json.dumps(cache) + "\n", 0o644)
+    return [v for v in cache.get("versions") or [] if isinstance(v, str) and MC_VERSION_RE.fullmatch(v)]
+
+
+def minecraft_world_version(env):
+    """Version, mit der die aktive Welt zuletzt gespeichert wurde (aus level.dat), oder None."""
+    import gzip
+    data_dir, level = env.get("SERVERFILES_DIR", ""), env.get("LEVEL") or "world"
+    if not data_dir.startswith("/") or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", level) or level in (".", ".."):
+        return None
+    try:
+        with gzip.open(os.path.join(data_dir, level, "level.dat")) as f:
+            raw = f.read(8 * 1024 * 1024)
+    except (OSError, EOFError, ValueError):
+        return None
+    # NBT: Compound "Version" mit dem Text "Name", z.B. 1.21.4
+    start = raw.find(b"\x0a\x00\x07Version")
+    m = re.search(rb"\x08\x00\x04Name\x00([\x01-\x20])", raw[start:start + 400]) if start >= 0 else None
+    if not m:
+        return None
+    name = raw[start + m.end():start + m.end() + m.group(1)[0]].decode("ascii", "replace")
+    return name if MC_VERSION_RE.fullmatch(name) else None
+
+
+def guard_versions(g, env):
+    """Vor dem Speichern: Minecraft nie auf eine ältere Version stellen als die, mit der die Welt gespielt wurde."""
+    for s in g.get("settings") or []:
+        if s.get("version_of") != "minecraft":
+            continue
+        want = env.get(s["key"], "")
+        if want == "LATEST":
+            continue
+        if not version_tuple(want):
+            die(f"{s['title']}: LATEST für die neueste oder eine Nummer wie im Launcher, z.B. 1.21.4 oder 26.1")
+        world = minecraft_world_version(env)
+        if world and version_tuple(want) < version_tuple(world):
+            die(f"Die Welt '{env.get('LEVEL') or 'world'}' wurde schon mit Minecraft {world} gespielt. Eine ältere "
+                f"Version ({want}) kann sie beschädigen, deshalb nichts geändert. Für eine ältere Version unter "
+                f"'Welt' eine neue Welt wählen.")
+
+
 def regenerate_quietly():
     """Dashboard neu erzeugen, damit die Formulare die aktuellen Werte vorbelegen."""
     try:
@@ -2450,7 +2549,9 @@ def cmd_set_setting(args):
     if s is None:
         die(f"{args.key} ist für {g['title']} nicht über das Dashboard änderbar")
     value, shown = check_setting(s, args.value)
-    set_env_value(os.path.join(STACKS, args.name, ".env"), args.key, value)
+    path = os.path.join(STACKS, args.name, ".env")
+    guard_versions(g, dict(read_env(path), **{args.key: value}))
+    set_env_value(path, args.key, value)
     prepare_game_files(g)
     print(f"{s['title']} geändert." if s.get("type") == "secret" else f"{s['title']}: {shown}")
     regenerate_quietly()
@@ -2479,6 +2580,7 @@ def cmd_set_settings(args):
     if not changes:
         print("Keine Änderung.")
         sys.exit(3)
+    guard_versions(g, dict(env, **{s["key"]: value for s, value, _ in changes}))
     for s, value, _ in changes:
         set_env_value(path, s["key"], value)
     prepare_game_files(g)
@@ -2884,6 +2986,19 @@ def cmd_del_user(args):
         if len(rest) == len(users):
             die(f"Benutzer {args.name} nicht gefunden")
         save_users(rest)
+        cfg = load_cfg()
+        if any(args.name in (g.get(key) or []) for g in cfg["games"] for key in ("leaders", "hidden_for")):
+            # Sonst bekäme ein später neu angelegter Benutzer mit demselben Namen die alten Rechte
+            def forget(games):
+                for x in games:
+                    for key in ("leaders", "hidden_for"):
+                        if args.name in (x.get(key) or []):
+                            rest_users = [u for u in x[key] if u != args.name]
+                            if rest_users:
+                                x[key] = rest_users
+                            else:
+                                del x[key]
+            edit_games(forget)
         activate_users(revoke=[args.name])
     print(f"Benutzer {args.name} entfernt und abgemeldet.")
 
@@ -2927,22 +3042,43 @@ def cmd_purge_sessions(args):
         os.unlink(RESTART_FLAG)
 
 
-def purge_sessions(revoke):
-    """Sitzungen dieser Benutzer aus sessions.yaml löschen. Nur aufrufen, während OliveTin nicht läuft."""
+SESSION_DAYS = 30
+OLIVETIN_SESSION_SECONDS = 31556952  # OliveTin stellt Sitzungen fest für ein Jahr aus
+
+
+def purge_sessions(revoke, now=None):
+    """Sitzungen dieser Benutzer aus sessions.yaml löschen und alle übrigen auf SESSION_DAYS begrenzen.
+    Nur aufrufen, während OliveTin nicht läuft (es liest die Datei nur beim Start)."""
     path = os.path.join(DASH_DIR, "sessions.yaml")
-    if revoke and os.path.exists(path):
-        try:
-            s = yaml.safe_load(read_text(path)) or {}
-            n = 0
-            for prov in (s.get("providers") or {}).values():
-                sessions = (prov or {}).get("sessions") or {}
-                for sid in [k for k, v in sessions.items() if (v or {}).get("username") in revoke]:
+    if not os.path.exists(path):
+        return
+    now = int(now or time.time())
+    limit = SESSION_DAYS * 86400
+    try:
+        s = yaml.safe_load(read_text(path)) or {}
+        n = old = 0
+        for prov in (s.get("providers") or {}).values():
+            sessions = (prov or {}).get("sessions") or {}
+            for sid, v in list(sessions.items()):
+                v = v if isinstance(v, dict) else {}
+                exp = v.get("expiry")
+                exp = exp if isinstance(exp, int) else 0
+                if v.get("username") in revoke:
                     del sessions[sid]
                     n += 1
-            write_file(path, yaml.safe_dump(s, sort_keys=False), 0o600)
+                    continue
+                if exp > now + limit:  # noch die Jahresfrist von OliveTin: auf Anmeldung + 30 Tage kürzen
+                    exp = v["expiry"] = exp - OLIVETIN_SESSION_SECONDS + limit
+                if exp < now:
+                    del sessions[sid]
+                    old += 1
+        write_file(path, yaml.safe_dump(s, sort_keys=False), 0o600)
+        if n:
             log(f"{n} Sitzung(en) von {', '.join(sorted(revoke))} beendet")
-        except Exception as e:
-            log(f"sessions.yaml konnte nicht bereinigt werden: {e}")
+        if old:
+            log(f"{old} Anmeldung(en) älter als {SESSION_DAYS} Tage beendet")
+    except Exception as e:
+        log(f"sessions.yaml konnte nicht bereinigt werden: {e}")
 
 
 def main():
@@ -2959,11 +3095,13 @@ def main():
     a.add_argument("--title")
     a.add_argument("--ram", help=f"RAM-Grenze in GB, 0 = keine Grenze (Standard der Vorlagen: {RAM_DEFAULT_GB})")
     a.add_argument("--apply", action="store_true", help="danach sofort wie gs apply aktivieren")
+    a.add_argument("--adopt", action="store_true", help="vorhandene Dateien im Datenordner übernehmen")
     a.set_defaults(fn=cmd_add_game)
     a = sub.add_parser("dash-add-game")
     a.add_argument("template")
     a.add_argument("name")
     a.add_argument("ram", nargs="?", default="")
+    a.add_argument("adopt", nargs="?", default="0")
     a.set_defaults(fn=cmd_add_game, apply=True, title=None)
     a = sub.add_parser("set-ram")
     a.add_argument("name")

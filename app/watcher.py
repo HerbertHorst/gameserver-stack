@@ -15,6 +15,8 @@ import threading
 import time
 from datetime import datetime
 
+import yaml
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gscommon import read_env, safe_text, write_file  # noqa: E402
 import vps  # noqa: E402
@@ -313,6 +315,36 @@ def handle_vps(client, st, now):
         st.last = fields
 
 
+SESSION_LIMIT = 30 * 86400   # wie SESSION_DAYS in gs.py
+RESTART_FLAG = os.path.join(os.path.dirname(ENT_DIR), ".gs-restart")
+SESSIONS = os.path.join(os.path.dirname(ENT_DIR), "sessions.yaml")
+
+
+def sessions_need_trim(now):
+    """True, wenn in sessions.yaml Anmeldungen mit der Jahresfrist von OliveTin stehen."""
+    try:
+        with open(SESSIONS, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return any(isinstance(v, dict) and isinstance(v.get("expiry"), int) and v["expiry"] > now + SESSION_LIMIT + 86400
+                   for prov in (data.get("providers") or {}).values()
+                   for v in ((prov or {}).get("sessions") or {}).values())
+    except (OSError, ValueError, AttributeError, yaml.YAMLError):
+        return False
+
+
+def nightly_session_trim(st, now):
+    """Einmal pro Nacht (4 Uhr): OliveTin neu starten lassen, damit der Entrypoint neue Anmeldungen auf
+    30 Tage kürzt. OliveTin liest sessions.yaml nur beim Start. Ohne neue Anmeldungen passiert nichts."""
+    t = time.localtime(now)
+    day = time.strftime("%Y-%m-%d", t)
+    if t.tm_hour != 4 or st.get("day") == day:
+        return
+    st["day"] = day
+    if sessions_need_trim(now) and not os.path.exists(RESTART_FLAG):
+        log("Dashboard startet kurz neu: Anmeldungen werden auf 30 Tage begrenzt")
+        write_file(RESTART_FLAG, json.dumps({"revoke": []}) + "\n", 0o600)
+
+
 def wait(seconds):
     """Schlafen, aber sofort weitermachen, wenn gs.py den Watcher anstößt (z.B. nach VPS verbinden)."""
     end = time.time() + seconds
@@ -327,7 +359,7 @@ def wait(seconds):
 def main():
     import docker
     client = docker.from_env(version="auto")
-    states, cfg, mtime, vps_state = {}, None, None, VpsState()
+    states, cfg, mtime, vps_state, night = {}, None, None, VpsState(), {}
     log("gestartet")
     while True:
         try:
@@ -347,6 +379,10 @@ def main():
             handle_vps(client, vps_state, now)
         except Exception as e:
             log(f"VPS-Verbindung: Fehler bei der Abfrage: {e}")
+        try:
+            nightly_session_trim(night, now)
+        except Exception as e:
+            log(f"Anmeldungen begrenzen: {e}")
         wait(cfg["interval"])
 
 

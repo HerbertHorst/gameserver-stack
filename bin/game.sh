@@ -13,7 +13,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Compose ohne die Umgebung des Steuer-Containers, sonst überschreibt sie Werte aus der .env
 clean() { env -i PATH="$PATH" HOME=/root "$@"; }
 PYBIN="${GS_PYTHON:-${GS_HOME:-/opt/gs}/venv/bin/python}"; GSPY="${GS_HOME:-/opt/gs}/app/gs.py"
-core() { clean docker compose -p gameserver-stack --env-file "$ROOT/generated/core.env" -f /opt/gs/core/gateway.yml "$@"; }
+core() { clean docker compose -p gameserver-stack --env-file "$ROOT/generated/core.env" -f /opt/gs/core/docker-compose.yml "$@"; }
 
 cmd="${1:-}"; name="${2:-}"
 
@@ -55,9 +55,11 @@ case "$cmd" in
     ;;
   restart)
     "$PYBIN" "$GSPY" precheck "$name" 2>&1 || exit 1
+    # Neues Image holen (Startskripte, Java). Das Spiel selbst aktualisiert das Image bei jedem Start.
+    dc pull -q 2>&1 || echo "Hinweis: Das Image ließ sich nicht aktualisieren (kein Internet?), es bleibt beim bisherigen."
     dc stop
     dc up -d
-    echo "$name neu gestartet, dabei auf Spiel-Updates geprüft."
+    echo "$name neu gestartet, dabei auf Updates für Image und Spiel geprüft."
     ;;
   status)
     docker ps -a --filter "name=^${name}$" --format 'Status: {{.Status}}'

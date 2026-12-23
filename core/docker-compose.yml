@@ -12,8 +12,9 @@ services:
       net.ipv4.conf.all.src_valid_mark: 1
       net.ipv4.ip_forward: 1
     environment:
-      PUID: "99"
-      PGID: "100"
+      # root: die WireGuard-Schlüssel in wg_confs bleiben so root:root und für andere Container unlesbar
+      PUID: "0"
+      PGID: "0"
       TZ: ${TZ:-Europe/Berlin}
     volumes:
       - ${STACK_ROOT}/wireguard:/config/wg_confs

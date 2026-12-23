@@ -47,6 +47,7 @@ shutdown() {
 }
 trap shutdown TERM INT
 
+"$PY" "$APP" purge-sessions   # Anmeldungen auf 30 Tage begrenzen, abgelaufene entfernen
 start_ot
 while true; do
   if [ -f "$GS_DASHBOARD_DIR/.gs-restart" ]; then

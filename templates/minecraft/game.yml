@@ -24,6 +24,14 @@ info:
     key: VERSION
 hint: "Vor dem ersten Start im Dashboard die Minecraft-EULA akzeptieren oder in stacks/__NAME__/.env EULA=TRUE setzen (https://aka.ms/MinecraftEULA). Spieler schaltest du im Dashboard frei."
 settings:
+  - key: VERSION
+    title: Minecraft-Version
+    role: leitung
+    type: text
+    pattern: "[A-Z0-9.]{1,12}"
+    version_of: minecraft
+    description: LATEST = immer die neueste. Oder eine feste Nummer wie im Launcher, damit Server und Mitspieler dieselbe Version haben. Zurück auf eine ältere Version geht nur mit einer neuen Welt. Paper braucht nach einem neuen Minecraft-Update manchmal ein paar Tage.
+    suggestions: [{value: LATEST, title: "LATEST (immer die neueste)"}]
   - key: DIFFICULTY
     title: Schwierigkeit
     role: leitung

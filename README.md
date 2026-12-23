@@ -106,7 +106,7 @@ Für alles, was nicht im Dashboard geht. Alle Befehle laufen im Steuer-Container
 | `gs start ark` / `gs stop ark` | wie die Dashboard-Knöpfe |
 | `gs whitelist <spiel> add\|remove\|list [name]` | Minecraft-Spieler freischalten oder entfernen |
 | `gs workshop <spiel> list\|add\|on\|off\|remove [link\|id]` | Workshop-Sammlungen von Garry's Mod; ein laufender Server startet neu |
-| `gs add-game <name> <vorlage> [--ram <GB>]` | neues Spiel mit freien Ports und RAM-Grenze (Standard 16), danach `.env` prüfen und `gs apply` |
+| `gs add-game <name> <vorlage> [--ram <GB>] [--adopt]` | neues Spiel mit freien Ports und RAM-Grenze (Standard 16), danach `.env` prüfen und `gs apply`. Liegen im Datenordner schon Dateien, nur mit `--adopt` (im Dashboard: *Vorhandene Spieldaten übernehmen*) |
 | `gs ram <spiel> <GB>` | RAM-Grenze ändern, 0 = keine Grenze; ein laufender Server startet neu |
 | `gs template-update <spiel>` | Spiel auf den Stand seiner Vorlage bringen (neue Einstellungen), Werte bleiben |
 | `gs info <spiel>` | Adresse, Passwörter und Einstellungen |
@@ -126,6 +126,14 @@ Benutzernamen dürfen Groß- und Kleinbuchstaben, Ziffern, Punkt, `-` und `_` en
 ### Arbeitsspeicher begrenzen
 
 Jeder Server hat eine Obergrenze für den Arbeitsspeicher, Standard 16 GB. Admins wählen sie in *Neuen Server anlegen* (*RAM-Grenze (GB)*, 0 = keine Grenze) und ändern sie später unter *Verwaltung*, *RAM-Grenze ändern*. Ein laufender Server startet dafür neu, ein gestoppter übernimmt sie beim nächsten Start. In der Konsole: `gs ram <spiel> <GB>` oder `gs add-game … --ram <GB>`. Gespeichert wird sie als `MEM_LIMIT` in `stacks/<name>/.env`. Erreicht ein Server die Grenze, beendet Docker nur diesen Container. Unraid und andere Container bleiben verschont, im Spiel geht der Fortschritt seit dem letzten Speichern verloren. Grobe Werte: ARK SE 8 bis 16 GB, ARK SA 16 bis 24 GB, Garry's Mod 2 bis 4 GB, The Forest 4 bis 8 GB, Minecraft etwa 2 GB mehr als `MEMORY`.
+
+### Spiel-Updates und Versionen
+
+Das Docker-Image eines Spiels ist nur die Hülle (Startskripte, SteamCMD, Java). Das Spiel selbst lädt es bei jedem Start:
+
+- **Steam-Spiele** (ARK, Garry's Mod, The Forest): SteamCMD prüft bei jedem Start auf Updates. Kommt ein Spiel-Update und Freunde können deshalb nicht mehr beitreten, reicht *Neustart und Update* (Spielleitung). Server, die der Watcher bei Leerlauf stoppt, sind beim nächsten *Start* ohnehin aktuell.
+- **Minecraft:** Die Version wählt die Spielleitung unter *Alle Einstellungen*, siehe [Minecraft](#minecraft).
+- ***Neustart und Update*** holt zusätzlich das neueste Image des Spiels. Ohne Internet bleibt es beim bisherigen. Ein normaler *Start* lädt kein Image, damit er schnell bleibt.
 
 ## Ports
 
@@ -165,8 +173,10 @@ gs add-game mc minecraft
 Oder im Dashboard unter *Neuen Server anlegen*. Vor dem ersten Start muss jemand mit Spielleitung *Minecraft-EULA akzeptieren* klicken (oder `EULA=TRUE` in `stacks/mc/.env`), sonst startet der Server nicht. Damit akzeptierst du die [Minecraft-EULA](https://aka.ms/MinecraftEULA).
 
 - **Nur freigeschaltete Spieler.** Die Whitelist ist immer an. Freunde trägst du im Dashboard unter *Spieler freischalten* ein, mit ihrem Namen aus Minecraft Java Edition. Der Name wird bei Mojang geprüft. Läuft der Server, gilt die Freigabe sofort, sonst ab dem nächsten Start. Die Liste steht in `WHITELIST` in der `.env` und wird bei jedem Start übernommen.
-- **Einstellungen im Dashboard (Spielleitung):** Schwierigkeit, Spielmodus, Welt, Max. Spieler und Sichtweite. Ein neuer Weltname legt beim nächsten Start eine neue Welt an, die anderen bleiben im Datenordner erhalten.
-- **Nur in der `.env`:** Version (`VERSION`, nie zurückstellen), Server-Software (`TYPE`), Arbeitsspeicher für Java (`MEMORY`, etwa 2 GB unter der RAM-Grenze), Admins im Spiel (`OPS`), `MOTD`, `SEED`.
+- **Einstellungen im Dashboard (Spielleitung):** Version, Schwierigkeit, Spielmodus, Welt, Max. Spieler und Sichtweite. Ein neuer Weltname legt beim nächsten Start eine neue Welt an, die anderen bleiben im Datenordner erhalten.
+- **Version:** `LATEST` nimmt bei jedem Start die neueste. Eine feste Nummer wie im Launcher (z.B. `1.21.4` oder `26.1`) hält Server und Mitspieler auf demselben Stand, bis ihr gemeinsam wechselt. Die Liste zum Antippen kommt einmal am Tag von Mojang, eigene Eingaben gehen immer. Eine ältere Version als die, mit der die aktive Welt zuletzt gespielt wurde, lehnt das Dashboard ab, weil das die Welt beschädigen kann. Dafür eine neue Welt wählen. Paper braucht nach einem neuen Minecraft-Update manchmal ein paar Tage, bis dahin startet der Server mit der neuen Nummer nicht.
+- **Ältere Minecraft-Server** (vor Version 1.1.0 angelegt): einmal `gs template-update <name>`, dann erscheint die Version im Formular.
+- **Nur in der `.env`:** Server-Software (`TYPE`), Arbeitsspeicher für Java (`MEMORY`, etwa 2 GB unter der RAM-Grenze), Admins im Spiel (`OPS`), `MOTD`, `SEED`.
 - **Beitreten:** Im Spiel unter Multiplayer *Server hinzufügen* mit der Adresse aus *Server-Infos*, z.B. `<VPS-IP>:25565`.
 - **Zweiter Minecraft-Server:** bekommt automatisch Port 25566 usw.
 - Bedrock Edition (Konsole, Handy) wird nicht unterstützt.
@@ -202,7 +212,7 @@ Ordner `custom-templates/<vorlage>/` im Projektordner mit drei Dateien anlegen, 
 - `game.yml`:
   - `title`, `ports` und `query` (`type` `a2s` für Steam-Spiele, `minecraft`, `tcpconn` (zählt offene TCP-Verbindungen, für Spiele ohne Statusabfrage) oder `none`, dazu `port`).
   - Ports können Variablen aus der `.env` enthalten, z.B. `"{GAME_PORT}-{GAME_PORT+1}/udp"`. Mit `port_vars: {GAME_PORT: 2}` sucht `gs add-game` bei belegten Ports in diesen Schritten weiter.
-  - `settings`: Felder für das Einstellungs-Formular. `type: choice` (Standard, mit `choices`, Werte nur `A-Z a-z 0-9 _ . : -`, optional als `{value, title}`), `type: bool` (Häkchen, `values: [an, aus]`, Standard `[true, false]`), `type: text` oder `type: secret` (mit `pattern` wie `[A-Za-z0-9_-]{8,32}`, Leerzeichen erlaubt). `description` erscheint als Hinweis neben dem Feld und darf Platzhalter wie `{SERVERFILES_DIR}` enthalten. `role: leitung` macht eine Einstellung nur für die Spielleitung sichtbar. `suggestions` (nur bei `text`) ist eine Liste zum Antippen, eigene Eingaben bleiben möglich. Nur mit `workshop: garrysmod`: `convar` (Konsolenvariable, die der Server beim Start setzt, nur bei `choice` und `bool`) und `gamemode` (gilt dann nur in diesem Spielmodus).
+  - `settings`: Felder für das Einstellungs-Formular. `type: choice` (Standard, mit `choices`, Werte nur `A-Z a-z 0-9 _ . : -`, optional als `{value, title}`), `type: bool` (Häkchen, `values: [an, aus]`, Standard `[true, false]`), `type: text` oder `type: secret` (mit `pattern` wie `[A-Za-z0-9_-]{8,32}`, Leerzeichen erlaubt). `description` erscheint als Hinweis neben dem Feld und darf Platzhalter wie `{SERVERFILES_DIR}` enthalten. `role: leitung` macht eine Einstellung nur für die Spielleitung sichtbar. `suggestions` (nur bei `text`) ist eine Liste zum Antippen, eigene Eingaben bleiben möglich. `version_of: minecraft` (nur bei `text`) ergänzt die Liste um die aktuellen Minecraft-Versionen und verhindert eine ältere Version als die der Welt. Nur mit `workshop: garrysmod`: `convar` (Konsolenvariable, die der Server beim Start setzt, nur bei `choice` und `bool`) und `gamemode` (gilt dann nur in diesem Spielmodus).
   - `info`: Zeilen für *Server-Infos*, entweder `key` (Wert aus der `.env`) oder `value` mit Platzhaltern wie `{HOST}:{QUERY_PORT}`. `role: leitung` erscheint nur unter *Admin-Infos*.
   - Optional: `map_key` (welche Variable als Map erscheint, Standard `MAP`, auch eine Liste: der erste gesetzte Wert zählt), `require` (Pflichtwerte vor dem Start, mit `key`, `title`, `hint`), `hint` (Hinweis nach `gs add-game`), `whitelist: minecraft`, `workshop: garrysmod` (Workshop-Sammlungen für Admins; die `docker-compose.yml` muss dann `./gs-files:/opt/custom:ro` einbinden), `accept` (Zustimmung wie die Minecraft-EULA, mit `key`, `title`, `url`), `managed_params` (für `gs template-update`).
 
@@ -225,6 +235,9 @@ Basis-Image, WireGuard-Image, Python-Pakete und GitHub Actions sind auf feste Ve
 - **Anmeldungen aus dem Internet:** Caddy auf dem VPS markiert jeden Anmeldeversuch, fail2ban sperrt eine IP nach 10 Versuchen in 10 Minuten für eine Stunde (nur Port 80 und 443, Spiele bleiben erreichbar). Das mitgelieferte sshd-Jail von Ubuntu sperrt auf dieselbe Weise SSH-Passwortversuche. Caddy lässt nur Anfragen bis 64 KB durch und sperrt den Endpunkt `PasswordHash` in allen Schreibweisen. Prüfen auf dem VPS: `fail2ban-client status gameserver-stack`, entsperren: `fail2ban-client set gameserver-stack unbanip <IP>`.
 - Für das Admin-Konto ein langes, eigenes Passwort verwenden, am besten nur im Heimnetz (`http://<unraid>:1337`) anmelden und unterwegs ein Spieler-Konto nutzen. SSH auf dem VPS besser nur mit Schlüssel.
 - **Spielserver sind vom Heimnetz getrennt** (Unraid-Vorlage: *Spielserver vom Heimnetz trennen* = 1). Bei jedem Start setzt der Steuer-Container über einen kurzen Hilfscontainer Firewall-Regeln auf Unraid (Ketten `GS-ISOLATE` in `DOCKER-USER` und `GS-ISOLATE-IN` in `INPUT`): Spiele erreichen das Internet und DNS, aber keine privaten Adressen (Heimnetz, Router, andere Docker-Netze), nicht Unraid selbst und nicht das Dashboard. Antworten auf Verbindungen von außen und vom Gateway gehen weiter durch. Prüfen im Unraid-Terminal: `iptables -S GS-ISOLATE`. Mit 0 werden die Regeln beim nächsten Start entfernt.
+- Anmeldungen am Dashboard gelten 30 Tage. OliveTin stellt sie für ein Jahr aus und liest sie nur beim Start, deshalb startet das Dashboard nachts um 4 Uhr für ein paar Sekunden neu, wenn es neue Anmeldungen gab, und kürzt sie dabei.
+- Die WireGuard-Schlüssel in `wireguard/` gehören root (das Gateway läuft dafür mit `PUID=0`). Der Befehl für den VPS steht nur in der Karte *VPS-Verbindung*, solange der Tunnel nicht steht. Danach zeigt ihn der Knopf *Befehl für den VPS anzeigen* (nur Admins).
+- Wer einen Benutzer löscht, entfernt auch dessen Spielleitungen und Sperren aus `games.yml`. Ein später neu angelegter Benutzer mit demselben Namen erbt nichts.
 - Der Steuer-Container ist auf 2 GB Arbeitsspeicher und 512 Prozesse begrenzt (`--memory=2g --pids-limit=512` in den Extra Parameters der Unraid-Vorlage).
 - Spiel-Container laufen mit `no-new-privileges` und ohne `NET_RAW`.
 

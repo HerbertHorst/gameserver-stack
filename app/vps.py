@@ -422,6 +422,7 @@ STATUS_TEMPLATE = (
     '{{ .CurrentEntity.Text }}'
     '{{ if .CurrentEntity.Url }}<a href="{{ .CurrentEntity.Url }}" target="_blank" rel="noopener">'
     '{{ .CurrentEntity.Url }}</a>{{ end -}}'
+    '{{ if .CurrentEntity.Note }}<br/><small>{{ .CurrentEntity.Note }}</small>{{ end -}}'
     '{{ if .CurrentEntity.Command }}<details {{ if .CurrentEntity.Open }}open {{ end -}}style="margin-top:.5em">'
     '<summary>Befehl für den VPS (Stand {{ .CurrentEntity.Since }})</summary>'
     '<small>Ins Feld klicken markiert alles. Kopieren, per SSH als root auf dem VPS einfügen, Enter. '
@@ -434,7 +435,7 @@ STATUS_TEMPLATE = (
 
 
 # OliveTin bricht die Anzeige ab, wenn ein Feld fehlt: deshalb immer alle, leer heißt "nicht zeigen".
-STATUS_KEYS = ("Title", "Text", "Url", "Command", "Since", "Open", "Firewall")
+STATUS_KEYS = ("Title", "Text", "Url", "Note", "Command", "Since", "Open", "Firewall")
 
 
 def status_entity(**fields):
@@ -456,8 +457,12 @@ def status_fields(info, tunnel_text, connected, manual=False):
                                   "Danach steht hier der Befehl für den VPS.")
     url = str(info.get("url") or "")
     url = url if url.startswith("https://") else ""
+    # Der Befehl enthält den privaten Schlüssel des VPS: nur zeigen, solange er gebraucht wird
+    # (Tunnel steht nicht). Sonst holt ihn der Knopf "Befehl für den VPS anzeigen".
     return status_entity(Title=f"Tunnel: {tunnel_text}",
                          Text=f"VPS {info.get('endpoint', '-')} · Dashboard im Internet: " + ("" if url else "aus (nur im Heimnetz)"),
-                         Url=url, Command=info.get("command", ""), Since=info.get("since", "-"),
+                         Url=url, Command="" if connected else info.get("command", ""), Since=info.get("since", "-"),
+                         Note="Der Befehl für den VPS ist ausgeblendet, solange der Tunnel steht. Der Knopf "
+                              "„Befehl für den VPS anzeigen“ zeigt ihn." if connected else "",
                          Open="" if connected else "1",
                          Firewall=", ".join(f"{p} {ports}" for p, ports, _ in info.get("firewall") or []))

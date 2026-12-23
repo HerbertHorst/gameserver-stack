@@ -2,10 +2,12 @@
 """Tests ohne Docker. Aufruf: python tests/test_generate.py"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import yaml
 
@@ -266,13 +268,41 @@ def test_self_passwd(root, env):
     cfg = load(env["GS_DASHBOARD_DIR"], "config.yaml")
     assert next(x for x in cfg["authLocalUsers"]["users"] if x["username"] == "freund.1")["password"] == u["hash"]
     assert json.loads(read(env["GS_DASHBOARD_DIR"], ".gs-restart"))["revoke"] == ["freund.1"]
-    # Sitzungen widerrufener Benutzer werden gelöscht, andere bleiben
+    # Sitzungen widerrufener Benutzer werden gelöscht, die anderen auf 30 Tage ab Anmeldung begrenzt
+    now, year, day = int(time.time()), 31556952, 86400
     sessions = {"providers": {"local": {"sessions": {
-        "a": {"username": "freund.1", "expiry": 1}, "b": {"username": "Chefin", "expiry": 1}}}}}
+        "a": {"username": "freund.1", "expiry": now + year},
+        "b": {"username": "Chefin", "expiry": now + year - 3600},          # vor einer Stunde angemeldet
+        "c": {"username": "Chefin", "expiry": now + year - 40 * day},      # vor 40 Tagen angemeldet
+        "d": {"username": "Chefin", "expiry": now + 10 * day},             # schon gekürzt
+        "e": {"username": "Chefin", "expiry": now - 5}}}}}                 # abgelaufen
     dump(sessions, env["GS_DASHBOARD_DIR"], "sessions.yaml")
     run(env, "purge-sessions")
     left = load(env["GS_DASHBOARD_DIR"], "sessions.yaml")["providers"]["local"]["sessions"]
-    assert list(left) == ["b"], left
+    assert sorted(left) == ["b", "d"], left
+    assert left["b"]["expiry"] == now + 30 * day - 3600 and left["d"]["expiry"] == now + 10 * day, left
+    run(env, "purge-sessions")   # zweiter Lauf ändert nichts mehr
+    assert load(env["GS_DASHBOARD_DIR"], "sessions.yaml")["providers"]["local"]["sessions"] == left
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    saved = {k: os.environ.get(k) for k in ("GS_DASHBOARD_DIR", "STACK_ROOT")}
+    os.environ["GS_DASHBOARD_DIR"], os.environ["STACK_ROOT"] = env["GS_DASHBOARD_DIR"], root
+    import importlib
+    import watcher
+    importlib.reload(watcher)
+    for k, v in saved.items():
+        os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    assert not watcher.sessions_need_trim(now)
+    left["neu"] = {"username": "Chefin", "expiry": now + year}
+    dump({"providers": {"local": {"sessions": left}}}, env["GS_DASHBOARD_DIR"], "sessions.yaml")
+    assert watcher.sessions_need_trim(now)
+    four = time.mktime(time.strptime("2026-06-01 04:10", "%Y-%m-%d %H:%M"))
+    st = {}
+    watcher.nightly_session_trim(st, four - 3600)     # 3 Uhr: nichts
+    assert not os.path.exists(os.path.join(env["GS_DASHBOARD_DIR"], ".gs-restart"))
+    watcher.nightly_session_trim(st, four)
+    assert json.loads(read(env["GS_DASHBOARD_DIR"], ".gs-restart")) == {"revoke": []}
+    os.unlink(os.path.join(env["GS_DASHBOARD_DIR"], ".gs-restart"))
+    watcher.nightly_session_trim(st, four + 600)      # am selben Tag nicht noch einmal
     assert not os.path.exists(os.path.join(env["GS_DASHBOARD_DIR"], ".gs-restart"))
     print("Passwort ändern: ok")
 
@@ -280,7 +310,6 @@ def test_self_passwd(root, env):
 def test_vps(root, env):
     """VPS verbinden: Schlüssel, wg0.conf fürs Gateway, Befehl für den VPS, Anzeige im Dashboard."""
     import base64
-    import re
     sys.path.insert(0, os.path.join(REPO, "app"))
     import vps
     import watcher
@@ -416,8 +445,12 @@ def test_vps(root, env):
 
     # Anzeige im Dashboard: nur Text in der Statusdatei, das HTML steht in der Vorlage
     on = vps.status_fields(info, "verbunden", True)
-    assert on["Command"] == cmd and on["Title"] == "Tunnel: verbunden" and on["Open"] == "", on
-    assert vps.status_fields(info, "noch keine Verbindung zum VPS", False)["Open"] == "1"
+    # Der Befehl (mit privatem Schlüssel) steht nur da, solange der Tunnel nicht steht
+    assert on["Command"] == "" and "anzeigen" in on["Note"] and on["Title"] == "Tunnel: verbunden", on
+    off = vps.status_fields(info, "noch keine Verbindung zum VPS", False)
+    assert off["Open"] == "1" and off["Command"] == cmd and off["Note"] == "", off
+    show = [a for a in load(root, "dash", "config.yaml")["actions"] if a["title"] == "Befehl für den VPS anzeigen"]
+    assert show and show[0]["acls"] == ["admins"] and show[0]["exec"][-1] == "vps-command", show
     assert "Noch nicht eingerichtet" in vps.status_fields(None, "", False)["Title"]
     for f in (vps.status_fields(None, "", False), vps.status_fields(None, "x", True, manual=True), on,
               json.loads(read(root, "dash", "entities", "vps.json")) if os.path.exists(os.path.join(root, "dash", "entities", "vps.json")) else on):
@@ -479,7 +512,8 @@ def test_template_admin(root, env):
     ensure("Chef", "vorlagenpasswort1")
     assert users()["Chef"]["hash"] == HASH, "im Dashboard geändertes Passwort bleibt"
     sessions = {"providers": {"local": {"sessions": {
-        "a": {"username": "Chef", "expiry": 1}, "b": {"username": "Chefin", "expiry": 1}}}}}
+        "a": {"username": "Chef", "expiry": int(time.time()) + 86400},
+        "b": {"username": "Chefin", "expiry": int(time.time()) + 86400}}}}}
     dump(sessions, env["GS_DASHBOARD_DIR"], "sessions.yaml")
     ensure("Chef", "neuesvorlagenpw2")
     assert ph.verify(users()["Chef"]["hash"], "neuesvorlagenpw2"), "neues Passwort im Template setzt zurück"
@@ -551,7 +585,7 @@ def test_ram(root, env):
     run(env, "generate")  # add-game ohne --apply erzeugt das Dashboard nicht neu
     add = acts()["Neuen Server anlegen"]
     ram_arg = {a["name"]: a for a in add["arguments"]}["ram"]
-    assert ram_arg["default"] == "16" and ram_arg["type"] == "regex:[0-9]{1,4}" and add["exec"][-1] == "{{ ram }}"
+    assert ram_arg["default"] == "16" and ram_arg["type"] == "regex:[0-9]{1,4}" and add["exec"][-2:] == ["{{ ram }}", "{{ uebernehmen }}"]
     ch = acts()["RAM-Grenze ändern"]
     assert ch["acls"] == ["admins"] and ch["exec"][1:] == ["ram", "{{ spiel }}", "{{ ram }}"], ch
     desc = {a["name"]: a for a in ch["arguments"]}["ram"]["description"]
@@ -835,6 +869,13 @@ def test_game_sh(root):
         r = gs("start", "bng")
         assert r.returncode == 0 and "gestartet" in r.stdout, r.stdout + r.stderr
 
+        # Neustart und Update: erst das Image holen, dann stoppen und starten
+        open(logf, "w").close()
+        r = gs("restart", "bng")
+        log = read(logf)
+        assert r.returncode == 0 and "Image und Spiel" in r.stdout, r.stdout + r.stderr
+        assert 0 <= log.find("pull -q") < log.find(" stop") < log.find("up -d"), log
+
         # RAM-Grenze: prüfen, schreiben, Container neu anlegen; unverändert heißt nichts tun
         for bad in (["ram", "ark", "abc"], ["ram", "ark", "-1"], ["ram", "ark", ""], ["ram", "ark", "4096"],
                     ["ram", "../x", "8"]):
@@ -925,6 +966,57 @@ def test_minecraft(root, env):
     form = acts["Alle Einstellungen · Minecraft"]
     assert {a["name"] for a in form["arguments"]} >= {"s_level", "s_difficulty"} and form["acls"] == ["leitung_mc"]
     assert "Einstellungen · Minecraft" not in acts, "Minecraft hat keine Einstellungen für alle"
+    # Version: Vorschläge aus der (hier vorbereiteten) Mojang-Liste, eigene Eingabe bleibt möglich
+    ver = next(a for a in form["arguments"] if a["name"] == "s_version")
+    assert ver["default"] == "LATEST" and list(ver["suggestions"]) == ["LATEST"], ver
+    with open(os.path.join(root, "generated", "minecraft-versions.json"), "w") as f:
+        json.dump({"tried": int(time.time()), "versions": ["26.1", "1.21.11", "LATEST", "kaputt;x"]}, f)
+    run(env, "generate")
+    form = {a["title"]: a for a in load(root, "dash", "config.yaml")["actions"]}["Alle Einstellungen · Minecraft"]
+    ver = next(a for a in form["arguments"] if a["name"] == "s_version")
+    assert list(ver["suggestions"]) == ["LATEST", "26.1", "1.21.11"], ver
+    # Nie unter die Version der Welt: level.dat (gzip, NBT) nennt sie
+    import gzip
+    mcdata = tempfile.mkdtemp(prefix="gs-mcdata-")
+    try:
+        envp = os.path.join(root, "stacks", "mc", ".env")
+        old_env = read(envp)
+        with open(envp, "w") as f:
+            f.write(re.sub(r"(?m)^SERVERFILES_DIR=.*$", f"SERVERFILES_DIR={mcdata}", old_env))
+        os.makedirs(os.path.join(mcdata, "world"))
+        nbt = (b"\x0a\x00\x00\x0a\x00\x04Data\x08\x00\x09LevelName\x00\x05world\x0a\x00\x07Version"
+               b"\x03\x00\x02Id\x00\x00\x10\x45\x08\x00\x04Name\x00\x061.21.4\x08\x00\x06Series\x00\x04main\x00\x00\x00")
+        with gzip.open(os.path.join(mcdata, "world", "level.dat"), "wb") as f:
+            f.write(nbt)
+        p = run(env, "set-setting", "--", "mc", "VERSION", "1.20.1", ok=False)
+        assert "1.21.4" in p.stderr and "beschädigen" in p.stderr, p.stderr
+        assert "VERSION=LATEST\n" in read(envp)
+        assert "beschädigen" in run(env, "set-settings", "mc", "leitung", "VERSION=1.21.3", ok=False).stderr
+        run(env, "set-settings", "mc", "leitung", "VERSION=1.20.1", "LEVEL=welt2")   # neue Welt: erlaubt
+        assert "VERSION=1.20.1\n" in read(envp) and "LEVEL=welt2\n" in read(envp)
+        assert "beschädigen" in run(env, "set-settings", "mc", "leitung", "LEVEL=world", ok=False).stderr
+        run(env, "set-settings", "mc", "leitung", "VERSION=1.21.4", "LEVEL=world")
+        run(env, "set-setting", "--", "mc", "VERSION", "26.1")
+        for bad in ("1.2.3.4", "LATES", "26", "1.21.4;x", "latest"):
+            run(env, "set-setting", "--", "mc", "VERSION", bad, ok=False)
+        run(env, "set-setting", "--", "mc", "VERSION", "LATEST")
+        with open(envp, "w") as f:
+            f.write(old_env)
+        # Vorhandene Daten im Zielordner: nur mit ausdrücklicher Übernahme
+        e2 = dict(env, GAMEDATA_ROOT=mcdata)
+        p = run(e2, "add-game", "world", "minecraft", ok=False)
+        assert "liegen schon Dateien" in p.stderr and not os.path.exists(os.path.join(root, "stacks", "world")), p.stderr
+        assert "liegen schon Dateien" in run(e2, "dash-add-game", "minecraft", "world", "", "0", ok=False).stderr
+        assert "übernommen" in run(e2, "dash-add-game", "minecraft", "world", "", "1").stdout
+        run(e2, "dash-remove-game", "world", "world")
+        os.makedirs(os.path.join(mcdata, "leer"))
+        run(e2, "add-game", "leer", "minecraft")
+        run(e2, "remove-game", "leer")
+        assert "übernommen" in run(e2, "add-game", "world", "minecraft", "--adopt").stdout
+        run(e2, "remove-game", "world")
+        run(env, "generate")
+    finally:
+        shutil.rmtree(mcdata)
     wj = json.loads(read(root, "generated", "watcher.json"))
     mc = [g for g in wj["games"] if g["name"] == "mc"][0]
     assert mc["query"] == {"type": "minecraft", "port": 25565} and mc["map_key"] == "LEVEL", mc
@@ -1049,7 +1141,12 @@ def test_access(root, env):
     run(dict(e, PASSWORT="kurz", WIEDERHOLEN="kurz"), "dash-add-user", "Tom", "players", ok=False)
     assert "selbst" in run(e, "dash-del-user", "Chefin", ok=False).stderr
     assert "letzte Admin" in run(dict(e, OT_USERNAME="Lena"), "dash-del-user", "Chefin", ok=False).stderr
+    run(env, "set-access", "mc", "Lena", "leitung")
+    run(env, "set-access", "ark", "Lena", "aus")
+    assert read(root, "games.yml").count("Lena") == 2
     run(e, "dash-del-user", "Lena")
+    assert "Lena" not in read(root, "games.yml"), "Rechte gelöschter Benutzer bleiben nicht stehen"
+    run(env, "generate")
 
     # Server anlegen und entfernen wie aus dem Dashboard
     p = run(env, "dash-add-game", "minecraft", "mc2")
@@ -1130,7 +1227,7 @@ def main():
     root = tempfile.mkdtemp(prefix="gsroot-")
     try:
         env = dict(os.environ, STACK_ROOT=root, GS_HOME=REPO, GS_DASHBOARD_DIR=os.path.join(root, "dash"),
-                   GAMEDATA_ROOT="/mnt/cache/appdata", GS_NO_DOCKER="1")
+                   GAMEDATA_ROOT="/mnt/cache/appdata", GS_NO_DOCKER="1", GS_OFFLINE="1")
         test_generator(root, env)
         test_self_passwd(root, env)
         test_watcher_logic()
