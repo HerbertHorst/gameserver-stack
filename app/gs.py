@@ -1047,7 +1047,7 @@ def generate():
     if old_cfg and old_cfg.startswith(CONFIG_MARK) and structure_digest(old_cfg) != structure_digest(new_cfg):
         request_dashboard_restart()
     if not os.path.exists(VPS_ENTITY):
-        write_file(VPS_ENTITY, json.dumps({"Title": "Wird geprüft …"}, ensure_ascii=False) + "\n", 0o600)
+        write_file(VPS_ENTITY, json.dumps(vps.status_entity(Title="Wird geprüft …"), ensure_ascii=False) + "\n", 0o600)
         poke_watcher()
     if not users:
         log("Noch keine Dashboard-Benutzer. Im Unraid-Template Admin-Name und -Passwort eintragen "

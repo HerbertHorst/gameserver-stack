@@ -280,6 +280,7 @@ def test_self_passwd(root, env):
 def test_vps(root, env):
     """VPS verbinden: Schlüssel, wg0.conf fürs Gateway, Befehl für den VPS, Anzeige im Dashboard."""
     import base64
+    import re
     sys.path.insert(0, os.path.join(REPO, "app"))
     import vps
     import watcher
@@ -418,10 +419,13 @@ def test_vps(root, env):
     assert on["Command"] == cmd and on["Title"] == "Tunnel: verbunden" and on["Open"] == "", on
     assert vps.status_fields(info, "noch keine Verbindung zum VPS", False)["Open"] == "1"
     assert "Noch nicht eingerichtet" in vps.status_fields(None, "", False)["Title"]
+    for f in (vps.status_fields(None, "", False), vps.status_fields(None, "x", True, manual=True), on,
+              json.loads(read(root, "dash", "entities", "vps.json")) if os.path.exists(os.path.join(root, "dash", "entities", "vps.json")) else on):
+        assert set(f) == set(vps.STATUS_KEYS), "OliveTin verlangt alle Felder der Vorlage"
+    assert set(re.findall(r"\.CurrentEntity\.(\w+)", vps.STATUS_TEMPLATE)) == set(vps.STATUS_KEYS)
     assert "von Hand" in vps.status_fields(None, "verbunden", True, manual=True)["Text"]
     assert vps.status_fields(dict(info, url="javascript:alert(1)"), "x", False)["Url"] == ""
     assert "{{ .CurrentEntity.Command }}</textarea>" in vps.STATUS_TEMPLATE
-    import re
     assert not re.search(r"{{\s*[a-zA-Z0-9_]+\s*}}", vps.STATUS_TEMPLATE), "OliveTin würde {{ end }} umschreiben"
     assert watcher.handshake_text(0, 1000) == ("noch keine Verbindung zum VPS", False)
     assert watcher.handshake_text(900, 1000) == ("verbunden", True)

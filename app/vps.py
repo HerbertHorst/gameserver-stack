@@ -433,25 +433,31 @@ STATUS_TEMPLATE = (
 )
 
 
+# OliveTin bricht die Anzeige ab, wenn ein Feld fehlt: deshalb immer alle, leer heißt "nicht zeigen".
+STATUS_KEYS = ("Title", "Text", "Url", "Command", "Since", "Open", "Firewall")
+
+
+def status_entity(**fields):
+    return {k: str(fields.get(k, "")) for k in STATUS_KEYS}
+
+
 def status_fields(info, tunnel_text, connected, manual=False):
     """Werte für die Karte VPS-Verbindung, nur Text (OliveTin escaped sie). info: Inhalt von
     generated/vps/command.json oder None, manual: es gibt eine wg0.conf, die nicht über das Dashboard
     entstanden ist. Die Kachel nimmt eine ganze Zeile ein (Klasse gs-wide, siehe THEME_CSS in gs.py)."""
     if not info and manual:
-        return {"Title": f"Tunnel: {tunnel_text}",
-                "Text": "Die Verbindung wurde von Hand eingerichtet (z.B. mit Version 1). „VPS verbinden“ mit Haken "
+        return status_entity(Title=f"Tunnel: {tunnel_text}",
+                             Text="Die Verbindung wurde von Hand eingerichtet (z.B. mit Version 1). „VPS verbinden“ mit Haken "
                         "bei „Neue Schlüssel erzeugen“ ersetzt sie durch eine, die ein einziger Befehl auf dem VPS "
-                        "einrichtet."}
+                        "einrichtet.")
     if not info:
-        return {"Title": "Noch nicht eingerichtet.",
-                "Text": "Auf „VPS verbinden“ klicken und die IP-Adresse deines VPS eintragen. "
-                        "Danach steht hier der Befehl für den VPS."}
+        return status_entity(Title="Noch nicht eingerichtet.",
+                             Text="Auf „VPS verbinden“ klicken und die IP-Adresse deines VPS eintragen. "
+                                  "Danach steht hier der Befehl für den VPS.")
     url = str(info.get("url") or "")
     url = url if url.startswith("https://") else ""
-    return {"Title": f"Tunnel: {tunnel_text}",
-            "Text": f"VPS {info.get('endpoint', '-')} · Dashboard im Internet: " + ("" if url else "aus (nur im Heimnetz)"),
-            "Url": url,
-            "Command": str(info.get("command", "")),
-            "Since": str(info.get("since", "-")),
-            "Open": "" if connected else "1",
-            "Firewall": ", ".join(f"{p} {ports}" for p, ports, _ in info.get("firewall") or [])}
+    return status_entity(Title=f"Tunnel: {tunnel_text}",
+                         Text=f"VPS {info.get('endpoint', '-')} · Dashboard im Internet: " + ("" if url else "aus (nur im Heimnetz)"),
+                         Url=url, Command=info.get("command", ""), Since=info.get("since", "-"),
+                         Open="" if connected else "1",
+                         Firewall=", ".join(f"{p} {ports}" for p, ports, _ in info.get("firewall") or []))
