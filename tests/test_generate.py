@@ -1196,6 +1196,14 @@ def test_access(root, env):
     assert any(d.startswith(".vorher-") for d in os.listdir(os.path.join(root, "stacks", "ark")))
     assert os.stat(envp).st_mode & 0o777 == 0o600
     run(env, "generate")
+    # Dasselbe als Knopf für Admins; ein falscher Name nennt die vorhandenen
+    up = [a for a in load(root, "dash", "config.yaml")["actions"] if a["title"] == "Server auf neue Vorlage bringen"][0]
+    assert up["acls"] == ["admins"] and up["exec"][-2:] == ["dash-template-update", "{{ spiel }}"], up
+    assert "ark" in [c["value"] for c in up["arguments"][0]["choices"]]
+    p = run(env, "dash-template-update", "ark")
+    assert "Fertig. Das Dashboard lädt" in p.stdout and "gs apply" not in p.stdout, p.stdout
+    p = run(env, "template-update", "gibtsnicht", ok=False)
+    assert "Vorhandene Namen:" in p.stderr and "ark" in p.stderr, p.stderr
     print("Zugriff und Verwaltung: ok")
 
 

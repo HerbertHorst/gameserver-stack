@@ -900,6 +900,13 @@ def gen_dashboard(cfg, games, users):
                               dict(ram_arg, description=f"Jetzt: {now}. Ein laufender Server startet dafür neu. "
                                                         "0 = keine Grenze." + (f" Unraid hat etwa {total} GB." if total else ""))]))
     if games:
+        server.append(action("Server auf neue Vorlage bringen", "⬆️", "admins",
+                             python_cmd("dash-template-update", "{{ spiel }}"), 300,
+                             [{"name": "spiel", "title": "Server", "choices": game_choices,
+                               "description": "Nach einem Update von gameserver-stack: holt neue Einstellungen und Knöpfe "
+                                              "für diesen Server ins Dashboard. Alle Werte und der Spielstand bleiben. "
+                                              "Die docker-compose.yml wird durch die der Vorlage ersetzt, die bisherige "
+                                              "liegt danach als Sicherung im Stack-Ordner."}]))
         server.append(action("Server entfernen", "🗑️", "admins",
                              python_cmd("dash-remove-game", "{{ spiel }}", "{{ bestaetigung }}"), 300,
                              [{"name": "spiel", "title": "Server", "choices": game_choices},
@@ -2451,7 +2458,8 @@ def cmd_workshop(args):
 def find_game(games, name):
     g = next((x for x in games if x["name"] == name), None)
     if g is None:
-        die(f"Spiel '{name}' nicht gefunden")
+        have = ", ".join(x["name"] for x in games) or "noch keine"
+        die(f"Spiel '{name}' nicht gefunden. Vorhandene Namen: {have}")
     return g
 
 
@@ -2859,7 +2867,12 @@ def cmd_template_update(args):
         print("Aus GAME_PARAMS übernommen: " + ", ".join(f"{k}={v}" for k, v in updates.items() if k != "GAME_PARAMS"))
     if added:
         print("Neu in der .env: " + ", ".join(added))
-    print("Aktivieren mit: gs apply. Läuft der Server, wirkt die neue Konfiguration nach Stop und Start.")
+    if getattr(args, "apply", False):
+        apply_now()
+        print("Fertig. Das Dashboard lädt in ein paar Sekunden neu und zeigt dann die neuen Einstellungen. "
+              "Läuft der Server, wirkt die neue Konfiguration nach Stop und Start.")
+    else:
+        print("Aktivieren mit: gs apply. Läuft der Server, wirkt die neue Konfiguration nach Stop und Start.")
 
 
 def list_templates():
@@ -3135,6 +3148,9 @@ def main():
         x = sub.add_parser(cmd)
         x.add_argument("name")
         x.set_defaults(fn=fn)
+    x = sub.add_parser("dash-template-update")
+    x.add_argument("name")
+    x.set_defaults(fn=cmd_template_update, apply=True)
     x = sub.add_parser("set-setting")
     x.add_argument("name")
     x.add_argument("key")

@@ -9,7 +9,7 @@
 Drei Reiter:
 
 - **Spiele:** eine Karte pro Spiel mit Status, Start, Stop, *Server-Infos* (Adresse, Beitrittspasswort) und den Einstellungen. Jeder sieht nur die Spiele, die er sehen darf.
-- **Verwaltung** (nur Admins): Zustand des Tunnels und Befehl für den VPS, *VPS verbinden*, *Verbindung prüfen*, Gateway neu starten. Server aus einer Vorlage anlegen (mit RAM-Grenze) oder entfernen, RAM-Grenze ändern, festlegen, wer welches Spiel sieht oder leitet, Benutzer anlegen und löschen.
+- **Verwaltung** (nur Admins): Zustand des Tunnels und Befehl für den VPS, *VPS verbinden*, *Verbindung prüfen*, Gateway neu starten. Server aus einer Vorlage anlegen (mit RAM-Grenze) oder entfernen, nach einem Update auf den Stand der neuen Vorlage bringen, RAM-Grenze ändern, festlegen, wer welches Spiel sieht oder leitet, Benutzer anlegen und löschen.
 - **Konto:** eigenes Passwort ändern.
 
 Rollen pro Spiel, festgelegt unter *Verwaltung*, *Zugriff festlegen*:
