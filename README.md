@@ -113,7 +113,7 @@ Wo die Grenzen liegen, zum Beispiel dass HTTPS auf dem VPS endet, steht unter [S
 
 ## Updates
 
-Jedes GitHub-Release baut das Image `ghcr.io/herberthorst/gameserver-stack`. Unraid zeigt es im Docker-Reiter als Update an, Server, Benutzer und Einstellungen bleiben dabei erhalten. Was sich geändert hat, steht bei den [Releases](https://github.com/HerbertHorst/gameserver-stack/releases).
+Jede Änderung am Programm auf `main` wird getestet und automatisch als Release mit dem Image `ghcr.io/herberthorst/gameserver-stack` veröffentlicht. Unraid zeigt es im Docker-Reiter als Update an, Server, Benutzer und Einstellungen bleiben dabei erhalten. Was sich geändert hat, steht bei den [Releases](https://github.com/HerbertHorst/gameserver-stack/releases), wie die Nummern entstehen unter [Aufbau, Dateien und Releases](docs/aufbau.md#releases).
 
 ## Lizenz
 

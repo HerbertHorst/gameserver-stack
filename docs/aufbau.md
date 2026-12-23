@@ -24,6 +24,11 @@ Im Projektordner (Standard `/mnt/user/appdata/gameserver-stack`) liegen nur dein
 
 ## Releases
 
-Jedes GitHub-Release baut über GitHub Actions das Image `ghcr.io/herberthorst/gameserver-stack` mit den Tags `latest` und der Versionsnummer, getestet und genau so veröffentlicht. Vorabversionen bekommen kein `latest`. Unraid zeigt neue Releases als Update an. Pushes auf `main` erzeugen den Tag `edge` zum Testen.
+Releases entstehen automatisch. Jeder Push auf `main`, der etwas am Image ändert (`app/`, `bin/`, `core/`, `templates/`, `Dockerfile`, `requirements.txt`, `games.example.yml`, `VERSION`), durchläuft die Tests und den Smoke-Test, veröffentlicht das Image `ghcr.io/herberthorst/gameserver-stack` mit `latest` und der Versionsnummer und legt danach das GitHub-Release mit Tag an. Unraid zeigt es als Update an. Schlägt ein Test fehl, gibt es weder Image noch Release.
 
-Basis-Image, WireGuard-Image, Python-Pakete und GitHub Actions sind auf feste Versionen und Prüfsummen gepinnt. Dependabot schlägt Aktualisierungen vor, sie kommen also nur mit einem neuen Release auf dein System.
+- **Versionsnummer:** `VERSION` enthält Haupt- und Nebenversion, z.B. `1.1`. Die dritte Stelle zählt der Build selbst hoch (`v1.1.0`, `v1.1.1`, …). Für einen größeren Sprung `VERSION` ändern, z.B. auf `1.2`.
+- **Kein Release:** bei reinen Doku-Änderungen (`README.md`, `docs/`, `unraid/`, `install.sh`, Tests) und bei Commits mit `[skip release]` in der Nachricht. Diese Pushes aktualisieren nur den Tag `edge` zum Testen.
+- **Von Hand** geht weiterhin: Ein auf GitHub angelegtes Release baut das Image mit seiner Versionsnummer. Vorabversionen bekommen kein `latest`.
+- Die Release-Notizen sind die Betreffzeilen der Commits seit dem letzten Release.
+
+Basis-Image, WireGuard-Image, Python-Pakete und GitHub Actions sind auf feste Versionen und Prüfsummen gepinnt. Dependabot schlägt Aktualisierungen als Pull Request vor. Erst wenn du einen davon übernimmst, entsteht daraus ein Release.
