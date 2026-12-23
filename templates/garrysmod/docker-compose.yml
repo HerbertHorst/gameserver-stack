@@ -12,12 +12,14 @@ services:
       GAME_ID: "4020"
       GAME_NAME: garrysmod
       GAME_PORT: ${GAME_PORT}
-      GAME_PARAMS: -secure +maxplayers ${MAXPLAYERS} +map ${MAP} ${EXTRA_PARAMS}
+      GAME_PARAMS: -secure +maxplayers ${MAXPLAYERS} +gamemode ${GAMEMODE:-sandbox} +map ${MAP} ${EXTRA_PARAMS}
       UID: "99"
       GID: "100"
     volumes:
       - ${STEAMCMD_DIR}:/serverdata/steamcmd
       - ${SERVERFILES_DIR}:/serverdata/serverfiles
+      # Workshop-Liste und Einstellungen aus dem Dashboard; user.sh kopiert sie vor jedem Start in den Spielordner
+      - ./gs-files:/opt/custom:ro
     networks:
       games:
         ipv4_address: ${GAME_IP}

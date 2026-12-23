@@ -5,6 +5,7 @@
 #   game.sh settings <spiel> spieler|leitung KEY=WERT ...
 #   game.sh ram <spiel> <GB>   (RAM-Grenze, 0 = keine; nur Admins)
 #   game.sh whitelist <spiel> add|remove|list [minecraft-name]
+#   game.sh workshop <spiel> list|add|on|off|remove|set ...   (Garry's Mod, im Dashboard nur Admins)
 #   game.sh gateway restart
 set -euo pipefail
 ROOT="${STACK_ROOT:?STACK_ROOT fehlt}"
@@ -53,6 +54,7 @@ case "$cmd" in
     echo "$name gestoppt."
     ;;
   restart)
+    "$PYBIN" "$GSPY" precheck "$name" 2>&1 || exit 1
     dc stop
     dc up -d
     echo "$name neu gestartet, dabei auf Spiel-Updates geprüft."
@@ -78,7 +80,8 @@ case "$cmd" in
     [ "$rc" -eq 3 ] && exit 0
     [ "$rc" -eq 0 ] || exit "$rc"
     if is_running; then
-      dc up -d
+      # neu erzeugen, nicht nur neu starten: manche Werte stehen in Dateien, die der Start übernimmt
+      dc up -d --force-recreate
       echo "$name wurde neu gestartet, damit die Änderungen wirken."
     else
       dc up -d --no-start
@@ -102,6 +105,20 @@ case "$cmd" in
   whitelist)
     # Nicht über clean(): die Namensprüfung bei Mojang braucht die normale Umgebung (z.B. Proxy)
     "$PYBIN" "$GSPY" whitelist "$name" "${3:-}" ${4:+"$4"}
+    ;;
+  workshop)
+    # Nicht über clean(): die Abfrage beim Steam Workshop braucht die normale Umgebung (z.B. Proxy)
+    rc=0
+    "$PYBIN" "$GSPY" workshop -- "$name" "${@:3}" 2>&1 || rc=$?
+    [ "$rc" -eq 3 ] && exit 0
+    [ "$rc" -eq 0 ] || exit "$rc"
+    case "${3:-}" in list) exit 0 ;; esac
+    if is_running; then
+      dc up -d --force-recreate
+      echo "$name wurde neu gestartet und lädt die Workshop-Inhalte."
+    else
+      echo "Gilt ab dem nächsten Start. Der erste Start danach dauert länger (Download)."
+    fi
     ;;
   *) echo "Unbekannter Befehl: $cmd"; exit 1 ;;
 esac

@@ -11,11 +11,166 @@ info:
   - title: Beitreten (Konsole im Spiel)
     value: "connect {HOST}:{GAME_PORT}"
 idle_minutes: 10
+# Workshop-Sammlungen im Dashboard (nur Admins). Der Server lädt die aktiven Sammlungen beim Start.
+workshop: garrysmod
 settings:
   - key: MAP
     title: Map
-    choices: [gm_flatgrass, gm_construct, gm_bigcity, ttt_minecraft_b5]
+    type: text
+    pattern: "[A-Za-z0-9_.-]{1,64}"
+    description: Name der Map ohne .bsp. Maps aus aktiven Workshop-Sammlungen stehen mit in der Liste.
+    suggestions: [gm_flatgrass, gm_construct, gm_bigcity, ttt_minecraft_b5]
+  - key: GAMEMODE
+    title: Spielmodus
+    role: leitung
+    type: text
+    pattern: "[a-z0-9_]{1,32}"
+    description: Ordnername des Spielmodus. Andere Spielmodi kommen über eine Workshop-Sammlung.
+    suggestions:
+      - {value: sandbox, title: Sandbox}
+      - {value: terrortown, title: Trouble in Terrorist Town (TTT)}
   - key: MAXPLAYERS
     title: Max. Spieler
     role: leitung
     choices: ["8", "12", "16", "24"]
+  # TTT: Konsolenvariablen des Spielmodus terrortown, gelten nur, wenn TTT läuft
+  - key: TTT_TRAITOR_PCT
+    title: "TTT: Verräter"
+    role: leitung
+    convar: ttt_traitor_pct
+    gamemode: terrortown
+    description: Anteil der Spieler, abgerundet, immer mindestens 1. Bei 25 % also 1 Verräter bis 7 Spieler, 2 ab 8 Spielern, 3 ab 12.
+    choices:
+      - {value: "0.15", title: "15 %: 2 ab 14, 3 ab 20 Spielern"}
+      - {value: "0.2", title: "20 %: 2 ab 10, 3 ab 15 Spielern"}
+      - {value: "0.25", title: "25 % (Standard): 2 ab 8, 3 ab 12"}
+      - {value: "0.3", title: "30 %: 2 ab 7, 3 ab 10 Spielern"}
+      - {value: "0.35", title: "35 %: 2 ab 6, 3 ab 9 Spielern"}
+  - key: TTT_TRAITOR_MAX
+    title: "TTT: Höchstens so viele Verräter"
+    role: leitung
+    convar: ttt_traitor_max
+    gamemode: terrortown
+    choices: ["1", "2", "3", "4", "6", {value: "32", title: unbegrenzt (Standard)}]
+  - key: TTT_DETECTIVE_MIN
+    title: "TTT: Detektiv ab"
+    role: leitung
+    convar: ttt_detective_min_players
+    gamemode: terrortown
+    choices:
+      - {value: "4", title: 4 Spielern}
+      - {value: "6", title: 6 Spielern}
+      - {value: "8", title: 8 Spielern (Standard)}
+      - {value: "10", title: 10 Spielern}
+      - {value: "12", title: 12 Spielern}
+      - {value: "999", title: nie}
+  - key: TTT_DETECTIVE_PCT
+    title: "TTT: Detektive"
+    role: leitung
+    convar: ttt_detective_pct
+    gamemode: terrortown
+    description: Gilt erst ab der Spielerzahl darüber, dann immer mindestens 1 Detektiv.
+    choices:
+      - {value: "0.1", title: "10 %: 2 ab 20 Spielern"}
+      - {value: "0.13", title: "13 % (Standard): 2 ab 16"}
+      - {value: "0.2", title: "20 %: 2 ab 10 Spielern"}
+      - {value: "0.25", title: "25 %: 2 ab 8 Spielern"}
+  - key: TTT_MIN_PLAYERS
+    title: "TTT: Runde startet ab"
+    role: leitung
+    convar: ttt_minimum_players
+    gamemode: terrortown
+    choices:
+      - {value: "2", title: 2 Spielern (Standard)}
+      - {value: "3", title: 3 Spielern}
+      - {value: "4", title: 4 Spielern}
+      - {value: "5", title: 5 Spielern}
+      - {value: "6", title: 6 Spielern}
+  - key: TTT_HASTE
+    title: "TTT: Eilmodus (Runde startet kurz, jeder Tod verlängert sie)"
+    role: leitung
+    convar: ttt_haste
+    gamemode: terrortown
+    type: bool
+    values: ["1", "0"]
+  - key: TTT_HASTE_START
+    title: "TTT: Rundenzeit im Eilmodus"
+    role: leitung
+    convar: ttt_haste_starting_minutes
+    gamemode: terrortown
+    description: Jeder Tod verlängert die Runde um 30 Sekunden.
+    choices:
+      - {value: "3", title: 3 Minuten}
+      - {value: "5", title: 5 Minuten (Standard)}
+      - {value: "8", title: 8 Minuten}
+      - {value: "10", title: 10 Minuten}
+  - key: TTT_ROUNDTIME
+    title: "TTT: Rundenzeit ohne Eilmodus"
+    role: leitung
+    convar: ttt_roundtime_minutes
+    gamemode: terrortown
+    choices:
+      - {value: "5", title: 5 Minuten}
+      - {value: "8", title: 8 Minuten}
+      - {value: "10", title: 10 Minuten (Standard)}
+      - {value: "15", title: 15 Minuten}
+      - {value: "20", title: 20 Minuten}
+  - key: TTT_PREPTIME
+    title: "TTT: Vorbereitung vor jeder Runde"
+    role: leitung
+    convar: ttt_preptime_seconds
+    gamemode: terrortown
+    choices:
+      - {value: "15", title: 15 Sekunden}
+      - {value: "30", title: 30 Sekunden (Standard)}
+      - {value: "45", title: 45 Sekunden}
+      - {value: "60", title: 60 Sekunden}
+  - key: TTT_ROUND_LIMIT
+    title: "TTT: Mapwechsel nach"
+    role: leitung
+    convar: ttt_round_limit
+    gamemode: terrortown
+    description: Oder nach der Zeit darunter, je nachdem, was zuerst eintritt.
+    choices:
+      - {value: "3", title: 3 Runden}
+      - {value: "6", title: 6 Runden (Standard)}
+      - {value: "10", title: 10 Runden}
+      - {value: "15", title: 15 Runden}
+      - {value: "999", title: nie nach Runden}
+  - key: TTT_TIME_LIMIT
+    title: "TTT: Mapwechsel spätestens nach"
+    role: leitung
+    convar: ttt_time_limit_minutes
+    gamemode: terrortown
+    choices:
+      - {value: "30", title: 30 Minuten}
+      - {value: "45", title: 45 Minuten}
+      - {value: "75", title: 75 Minuten (Standard)}
+      - {value: "120", title: 2 Stunden}
+      - {value: "9999", title: nie nach Zeit}
+  - key: TTT_CREDITS
+    title: "TTT: Startguthaben Verräter (Shop)"
+    role: leitung
+    convar: ttt_credits_starting
+    gamemode: terrortown
+    choices: ["0", "1", {value: "2", title: 2 (Standard)}, "3", "4", "5"]
+  - key: TTT_DET_CREDITS
+    title: "TTT: Startguthaben Detektive (Shop)"
+    role: leitung
+    convar: ttt_det_credits_starting
+    gamemode: terrortown
+    choices: ["0", {value: "1", title: 1 (Standard)}, "2", "3", "4"]
+  - key: TTT_KARMA
+    title: "TTT: Karma (wer Unschuldige tötet, macht weniger Schaden)"
+    role: leitung
+    convar: ttt_karma
+    gamemode: terrortown
+    type: bool
+    values: ["1", "0"]
+  - key: TTT_POSTROUND_DM
+    title: "TTT: Nach der Runde dürfen sich alle bekämpfen"
+    role: leitung
+    convar: ttt_postround_dm
+    gamemode: terrortown
+    type: bool
+    values: ["1", "0"]

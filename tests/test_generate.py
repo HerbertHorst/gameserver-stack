@@ -555,6 +555,160 @@ def test_ram(root, env):
     print("RAM-Grenze: ok")
 
 
+def test_workshop(root, env):
+    """Garry's Mod: Workshop-Sammlungen (nur Admins), Spielmodus, TTT-Werte als Lua-Datei. Steam ersetzt."""
+    os.environ.update(STACK_ROOT=root, GS_NO_DOCKER="1", GS_DASHBOARD_DIR=env["GS_DASHBOARD_DIR"])
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    import argparse
+    import contextlib
+    import io
+    import gs
+
+    def item(i, title, tags=(), app=4000, banned=0):
+        return {"publishedfileid": i, "result": 1, "consumer_app_id": app, "title": title, "banned": banned,
+                "tags": [{"tag": t} for t in tags]}
+    files = {"100": item("100", "Unsere TTT-Sammlung <script>$(id)</script>"),
+             "101": item("101", "ttt_minecraft_b5", ["Addon", "map"]),
+             "102": item("102", "TTT Waffen", ["Addon", "weapon"]),
+             "103": item("103", "Unter-Sammlung"),
+             "104": item("104", "ttt_67thway_v14", ["map"]),
+             "105": item("105", "Gesperrt", banned=1),
+             "106": item("106", "Fremdes Spiel", app=440),
+             "200": item("200", "Sandbox-Kram"),
+             "201": item("201", "Wiremod", ["Addon", "tool"]),
+             "300": item("300", "Einzelnes Addon", ["Addon"]),
+             "400": item("400", "TF2-Sammlung", app=440)}
+    colls = {"100": [("101", 0), ("102", 0), ("103", 2), ("105", 0), ("106", 0), ("102", 0)],
+             "103": [("104", 0), ("100", 2)], "200": [("201", 0), ("102", 0)], "400": []}
+    calls = []
+
+    def fake_post(method, params):
+        ids = [v for k, v in params.items() if k.startswith("publishedfileids[")]
+        calls.append((method, ids))
+        if method == "GetPublishedFileDetails":
+            return {"publishedfiledetails": [files.get(i, {"publishedfileid": i, "result": 9}) for i in ids]}
+        return {"collectiondetails": [
+            {"publishedfileid": i, "result": 1,
+             "children": [{"publishedfileid": c, "filetype": t} for c, t in colls[i]]} if i in colls else
+            {"publishedfileid": i, "result": 9} for i in ids]}
+    gs.steam_post = fake_post
+
+    def ws(op, *values, fail=False, code=0):
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                gs.cmd_workshop(argparse.Namespace(name="gmod2", op=op, values=list(values)))
+        except SystemExit as e:
+            assert (fail and e.code not in (0, None, 3)) or (code and e.code == code), (e.code, out.getvalue())
+            return out.getvalue()
+        assert not fail and not code, f"hätte nicht klappen sollen: {out.getvalue()}"
+        return out.getvalue()
+    sdir = os.path.join(root, "stacks", "gmod2")
+    gf = os.path.join(sdir, "gs-files")
+    assert "Noch keine" in ws("list")
+    out = ws("add", "https://steamcommunity.com/sharedfiles/filedetails/?id=100&searchtext=")
+    assert "hinzugefügt und aktiv" in out and "ttt_67thway_v14, ttt_minecraft_b5" in out, out
+    data = json.loads(read(sdir, "workshop.json"))["entries"]
+    assert data[0]["items"] == ["101", "102", "104"], "verschachtelt, ohne Doppelte, Gesperrtes und Fremdes"
+    assert "<" not in data[0]["title"] and "$" not in data[0]["title"], data[0]["title"]
+    ids = read(gf, "srcds_workshop_ids.txt")
+    assert '"1"\t{ "wsid"\t"101" }' in ids and '"wsid"\t"104"' in ids and "105" not in ids, ids
+    assert 'ipairs({"101", "102", "104"})' in read(gf, "gameserver_stack_workshop.lua")
+    assert os.stat(os.path.join(gf, "user.sh")).st_mode & 0o111, "user.sh muss ausführbar sein"
+    assert "/opt/custom" in read(gf, "user.sh") and "cfg/srcds_workshop_ids.txt" in read(gf, "user.sh")
+    assert "schon da und aktiv" in ws("add", "100", code=3)
+    ws("add", "200")
+    ws("add", "https://steamcommunity.com/sharedfiles/filedetails/?id=300")
+    for bad, needle in (("https://example.org/x", "kein Link"), ("999", "gibt es im Steam Workshop nicht"),
+                        ("400", "nicht zu Garry's Mod"), ("1;id", "kein Link"), ("", "kein Link")):
+        assert needle in ws("add", bad, fail=True), bad
+    data = {e["id"]: e for e in json.loads(read(sdir, "workshop.json"))["entries"]}
+    assert data["300"]["kind"] == "addon" and data["300"]["items"] == ["300"], data["300"]
+
+    # Dashboard: Workshop nur für Admins, Map-Vorschläge aus aktiven Sammlungen, TTT für die Spielleitung
+    run(env, "generate")
+    conf = load(root, "dash", "config.yaml")
+    acts = {a["title"]: a for a in conf["actions"]}
+    add, lst = acts["Workshop-Sammlung hinzufügen · Garry's Mod"], acts["Workshop-Sammlungen · Garry's Mod"]
+    assert add["acls"] == ["admins"] and lst["acls"] == ["admins"], (add["acls"], lst["acls"])
+    assert add["exec"][-4:] == ["workshop", "gmod2", "add", "{{ link }}"] and add["arguments"][0]["type"].startswith("regex:")
+    boxes = {a["name"]: a for a in lst["arguments"]}
+    assert boxes["w_100"]["type"] == "checkbox" and boxes["w_100"]["default"] == "1", boxes["w_100"]
+    assert "Sammlung, 3 Addons" in boxes["w_100"]["title"] and "<" not in boxes["w_100"]["title"]
+    assert "100={{ w_100 }}" in lst["exec"] and lst["exec"][-1] == "entfernen={{ entfernen }}", lst["exec"]
+    assert [c["value"] for c in boxes["entfernen"]["choices"]] == ["-", "100", "200", "300"]
+    form = {a["name"]: a for a in acts["Alle Einstellungen · Garry's Mod"]["arguments"]}
+    assert form["s_map"]["type"] == "regex:[A-Za-z0-9_.-]{1,64}", form["s_map"]
+    assert {"gm_construct", "ttt_67thway_v14"} <= set(form["s_map"]["suggestions"]), form["s_map"]
+    assert form["s_gamemode"]["suggestions"]["terrortown"] == "Trouble in Terrorist Town (TTT)"
+    assert form["s_ttt_traitor_pct"]["default"] == "0.25" and form["s_ttt_karma"]["type"] == "checkbox"
+    assert "Workshop" in run(env, "info", "gmod2", "leitung").stdout
+
+    # Dashboard-Formular: an/aus und entfernen, unbekannte IDs werden abgelehnt
+    out = ws("set", "100=1", "200=0", "300=1", "entfernen=-")
+    assert "Sandbox-Kram (Sammlung, 2 Addons): aus" in out, out
+    ids = read(gf, "srcds_workshop_ids.txt")
+    assert '"wsid"\t"201"' not in ids and '"wsid"\t"102"' in ids and '"wsid"\t"300"' in ids, ids
+    assert "Keine Änderung" in ws("set", "100=1", "200=0", "300=1", "entfernen=-", code=3)
+    for bad in (["999=1"], ["100=ja"], ["entfernen=999"], ["100"]):
+        ws("set", *bad, fail=True)
+    out = ws("set", "100=1", "200=0", "300=1", "entfernen=300")
+    assert "entfernt" in out and "300" not in json.loads(read(sdir, "workshop.json"))["entries"].__repr__()
+    ws("off", "100")
+    assert "schon aus" in ws("off", "100", code=3)
+    ws("on", "200")
+    ws("remove", "999", fail=True)
+
+    # Start: aktive Sammlungen neu abfragen, ohne Netz gilt der letzte Stand
+    colls["200"] = [("201", 0)]
+    calls.clear()
+    run_pre = gs.prepare_game_files
+    run_pre(gs.find_game(gs.validate(gs.load_cfg()), "gmod2"), refresh=True)
+    assert calls and all("100" not in ids_ for _, ids_ in calls), "inaktive Sammlungen fragt der Start nicht ab"
+    assert json.loads(read(sdir, "workshop.json"))["entries"][1]["items"] == ["201"]
+
+    def offline(method, params):
+        raise OSError("Netz weg")
+    gs.steam_post = offline
+    err = io.StringIO()
+    with contextlib.redirect_stdout(err), contextlib.redirect_stderr(err):
+        run_pre(gs.find_game(gs.validate(gs.load_cfg()), "gmod2"), refresh=True)
+    assert "letzte Stand" in err.getvalue() and '"wsid"\t"201"' in read(gf, "srcds_workshop_ids.txt")
+    assert "nicht erreichbar" in ws("add", "300", fail=True)
+    gs.steam_post = fake_post
+    ws("off", "200")  # damit spätere Starts in den Tests kein Netz brauchen
+
+    # TTT-Werte und Spielmodus: über das Formular in die .env und als Lua-Datei auf den Server
+    run(env, "set-settings", "gmod2", "leitung", "GAMEMODE=terrortown", "TTT_TRAITOR_PCT=0.3", "TTT_KARMA=0",
+        "MAP=ttt_67thway_v14")
+    e = read(sdir, ".env")
+    assert "GAMEMODE=terrortown\n" in e and "TTT_TRAITOR_PCT=0.3\n" in e and "TTT_KARMA=0\n" in e, e
+    lua = read(gf, "gameserver_stack_settings.lua")
+    assert '["terrortown"] = {' in lua and '{"ttt_traitor_pct", "0.3"},' in lua and '{"ttt_karma", "0"},' in lua, lua
+    assert '{"ttt_haste", "1"},' in lua and "GetConVar(w[1])" in lua and "engine.ActiveGamemode()" in lua
+    for bad in (["GAMEMODE=terror town"], ["GAMEMODE=../x"], ["TTT_TRAITOR_PCT=0.9"], ["MAP=a b"]):
+        run(env, "set-settings", "gmod2", "leitung", *bad, ok=False)
+    run(env, "set-settings", "gmod2", "spieler", "GAMEMODE=sandbox", ok=False)
+    run(env, "set-settings", "gmod2", "spieler", "MAP=gm_meine_map")
+    dc = read(sdir, "docker-compose.yml")
+    assert "+gamemode ${GAMEMODE:-sandbox}" in dc and "./gs-files:/opt/custom:ro" in dc, dc
+
+    def mut(fn):
+        def f(g):
+            fn([x for x in g["games"] if x["name"] == "gmod2"][0])
+        return f
+    expect_invalid(env, root, mut(lambda x: x.update(workshop="steam")), "workshop kennt nur")
+    expect_invalid(env, root, mut(lambda x: x["settings"].append(
+        {"key": "X", "title": "X", "type": "text", "pattern": "[a-z]{1,9}", "convar": "sv_x"})), "convar gibt es nur")
+    expect_invalid(env, root, mut(lambda x: x["settings"].append(
+        {"key": "X", "title": "X", "choices": ["1"], "convar": "sv_x; quit"})), "convar muss")
+    expect_invalid(env, root, mut(lambda x: x["settings"].append(
+        {"key": "X", "title": "X", "type": "text", "pattern": "[a-z]{1,9}", "suggestions": ["A B"]})), "Vorschlag")
+    expect_invalid(env, root, lambda g: [x for x in g["games"] if x["name"] == "ark"][0]["settings"].append(
+        {"key": "X", "title": "X", "choices": ["1"], "convar": "sv_x"}), "convar gibt es nur")
+    print("Garry's Mod Workshop und TTT: ok")
+
+
 def test_game_sh(root):
     """game.sh mit Docker-Attrappe: Eingaben prüfen, setenv nur für freigegebene Schlüssel."""
     fake = tempfile.mkdtemp(prefix="fakebin-")
@@ -667,6 +821,18 @@ def test_game_sh(root):
         open(logf, "w").close()
         r = gs("ram", "ark", "10")
         assert r.returncode == 0 and "schon 10 GB" in r.stdout and "compose" not in read(logf), r.stdout + read(logf)
+        # Workshop: Eingaben prüft gs.py, ohne Änderung startet nichts neu
+        for bad in (["workshop", "gmod2", "add", "x;y"], ["workshop", "gmod2", "bogus"], ["workshop", "ark", "list"],
+                    ["workshop", "gmod2", "on", "123"]):
+            r = gs(*bad)
+            assert r.returncode != 0, (bad, r.stdout)
+        open(logf, "w").close()
+        r = gs("workshop", "gmod2", "off", "100")
+        assert r.returncode == 0 and "schon aus" in r.stdout and "compose" not in read(logf), r.stdout + read(logf)
+        r = gs("workshop", "gmod2", "list")
+        assert r.returncode == 0 and "Unsere TTT-Sammlung" in r.stdout, r.stdout + r.stderr
+        r = gs("start", "gmod2")
+        assert r.returncode == 0 and "gestartet" in r.stdout, r.stdout + r.stderr
         print("game.sh: ok")
     finally:
         shutil.rmtree(fake)
@@ -949,6 +1115,7 @@ def main():
         test_template_admin(root, env)
         test_ram(root, env)
         test_mc_query()
+        test_workshop(root, env)
         test_game_sh(root)
         print("Alle Tests bestanden")
     finally:

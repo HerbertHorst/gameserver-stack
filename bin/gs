@@ -17,6 +17,8 @@ Verwendung: gs <befehl>
   status                       Zustand von Gateway und Spielen
   start | stop | restart <spiel>  Spiel steuern, wie die Dashboard-Knöpfe
   whitelist <spiel> add|remove|list [name]  Minecraft-Spieler freischalten oder entfernen
+  workshop <spiel> list|add|on|off|remove [link|id]
+                               Workshop-Sammlungen von Garry's Mod (add: Link oder ID)
   add-game <name> <vorlage>    Neues Spiel anlegen, z.B.: gs add-game gmod garrysmod
                                (freie Ports werden automatisch gewählt; --ram 8 setzt die RAM-Grenze
                                in GB, Standard 16; --apply aktiviert sofort)
@@ -55,6 +57,7 @@ case "$cmd" in
     ;;
   start|stop|restart) [ $# -ge 1 ] || { usage; exit 1; }; /opt/gs/bin/game.sh "$cmd" "$1" ;;
   whitelist) [ $# -ge 2 ] || { usage; exit 1; }; /opt/gs/bin/game.sh whitelist "$@" ;;
+  workshop) [ $# -ge 2 ] || { usage; exit 1; }; /opt/gs/bin/game.sh workshop "$@" ;;
   ram) [ $# -eq 2 ] || { usage; exit 1; }; /opt/gs/bin/game.sh ram "$1" "$2" ;;
   status)
     docker ps -a --filter "name=^gs-gateway$" --format 'table {{.Names}}\t{{.Status}}'

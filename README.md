@@ -85,6 +85,7 @@ Rollen pro Spiel, festgelegt unter *Verwaltung*, *Zugriff festlegen*:
 | --- | --- |
 | Spielt mit (Standard für alle) | Start, Stop, Server-Infos, *Einstellungen* mit den Werten für alle (z.B. Map bei ARK), bei Minecraft Spieler freischalten |
 | Spielleitung | statt dessen *Alle Einstellungen*, dazu *Admin-Infos* (Admin-Passwort, alle Werte), Neustart und Update, bei Minecraft Spieler entfernen und die EULA |
+| Admin | alles, dazu bei Garry's Mod die Workshop-Sammlungen |
 | Sieht das Spiel nicht | die Karte fehlt komplett, auch direkte Aufrufe werden abgelehnt |
 
 Admins sehen und leiten alle Spiele. Neue Benutzer spielen bei allen Spielen mit, bis du etwas anderes festlegst. Die Rollen stehen in `games.yml` als `leaders` und `hidden_for` beim jeweiligen Spiel.
@@ -104,6 +105,7 @@ Für alles, was nicht im Dashboard geht. Alle Befehle laufen im Steuer-Container
 | `gs status` | Zustand von Gateway und Spielen |
 | `gs start ark` / `gs stop ark` | wie die Dashboard-Knöpfe |
 | `gs whitelist <spiel> add\|remove\|list [name]` | Minecraft-Spieler freischalten oder entfernen |
+| `gs workshop <spiel> list\|add\|on\|off\|remove [link\|id]` | Workshop-Sammlungen von Garry's Mod; ein laufender Server startet neu |
 | `gs add-game <name> <vorlage> [--ram <GB>]` | neues Spiel mit freien Ports und RAM-Grenze (Standard 16), danach `.env` prüfen und `gs apply` |
 | `gs ram <spiel> <GB>` | RAM-Grenze ändern, 0 = keine Grenze; ein laufender Server startet neu |
 | `gs template-update <spiel>` | Spiel auf den Stand seiner Vorlage bringen (neue Einstellungen), Werte bleiben |
@@ -169,6 +171,18 @@ Oder im Dashboard unter *Neuen Server anlegen*. Vor dem ersten Start muss jemand
 - **Zweiter Minecraft-Server:** bekommt automatisch Port 25566 usw.
 - Bedrock Edition (Konsole, Handy) wird nicht unterstützt.
 
+## Garry's Mod (TTT und Workshop)
+
+Vorlage `garrysmod` mit dem Image [ich777/steamcmd:garrysmod](https://github.com/ich777/docker-steamcmd-server).
+
+- **Spielmodus (Spielleitung):** *Alle Einstellungen*, *Spielmodus*: `sandbox` oder `terrortown` (Trouble in Terrorist Town, kommt mit dem Spiel). Andere Spielmodi kommen über eine Workshop-Sammlung, eingetragen wird ihr Ordnername.
+- **Map (alle):** Name der Map ohne `.bsp`. Die Liste zum Antippen enthält die Standard-Maps und die Maps der aktiven Workshop-Sammlungen, eigene Eingaben gehen auch.
+- **TTT-Einstellungen (Spielleitung):** Anteil der Verräter, höchstens so viele Verräter, Detektiv ab wie vielen Spielern und ihr Anteil, Mindestspieler für den Rundenstart, Eilmodus und Rundenzeiten, Vorbereitungszeit, Mapwechsel nach Runden oder Zeit, Startguthaben im Shop, Karma, Kampf nach der Runde. Sie gelten nur im Spielmodus `terrortown`. Beispiel Verräter 25 % (Standard): 1 Verräter bis 7 Spieler, 2 ab 8, 3 ab 12.
+- **Workshop-Sammlungen (nur Admins):** *Workshop-Sammlung hinzufügen* mit dem Link zu einer öffentlichen oder nicht gelisteten Sammlung (auch ein einzelnes Addon geht). Unter *Workshop-Sammlungen* hakst du an, welche aktiv sind, oder entfernst eine. Der Server lädt beim Start die Addons aller aktiven Sammlungen, verschachtelte Sammlungen eingeschlossen, und Spieler laden sie beim Beitreten. So kann z.B. eine TTT-Sammlung aus sein, während Sandbox läuft, und umgekehrt. Ein laufender Server startet nach einer Änderung neu.
+- **Warum nur Admins:** Addons sind Lua-Code, der auf dem Server und bei allen Spielern läuft. Nimm Sammlungen, die du selbst angelegt hast oder denen du vertraust. Beim Start fragt der Server die Sammlungen neu bei Steam ab, Änderungen des Sammlungs-Besitzers kommen also mit.
+- **Wie es technisch läuft:** Die Liste steht in `stacks/<name>/workshop.json`. Vor jedem Start schreibt gs nach `stacks/<name>/gs-files/` die Addon-Liste (`garrysmod/cfg/srcds_workshop_ids.txt`, braucht Garry's Mod ab Version 2026.09.22), eine Lua-Datei mit `resource.AddWorkshop` für die Spieler und eine mit den TTT-Werten. Das Image kopiert sie über `/opt/custom/user.sh` in den Spielordner. Eigene Addons, die nicht im Workshop sind, kommen weiter nach `<Spieldaten>/<name>/garrysmod/addons`.
+- **Ältere Garry's-Mod-Server** (vor Version 1.1.0 angelegt): einmal `gs template-update <name>`, dann erscheinen Spielmodus, TTT-Einstellungen und Workshop im Dashboard. Die Werte bleiben erhalten.
+
 ## BeamNG.drive (BeamMP)
 
 Vorlage `beamng`: Mehrspieler-Server für BeamNG.drive über [BeamMP](https://beammp.com) mit dem Image [ich777/beamng-mp-server](https://github.com/ich777/docker-steamcmd-server). Spieler brauchen BeamNG.drive und den kostenlosen BeamMP-Launcher.
@@ -188,9 +202,9 @@ Ordner `custom-templates/<vorlage>/` im Projektordner mit drei Dateien anlegen, 
 - `game.yml`:
   - `title`, `ports` und `query` (`type` `a2s` für Steam-Spiele, `minecraft`, `tcpconn` (zählt offene TCP-Verbindungen, für Spiele ohne Statusabfrage) oder `none`, dazu `port`).
   - Ports können Variablen aus der `.env` enthalten, z.B. `"{GAME_PORT}-{GAME_PORT+1}/udp"`. Mit `port_vars: {GAME_PORT: 2}` sucht `gs add-game` bei belegten Ports in diesen Schritten weiter.
-  - `settings`: Felder für das Einstellungs-Formular. `type: choice` (Standard, mit `choices`, Werte nur `A-Z a-z 0-9 _ . : -`, optional als `{value, title}`), `type: bool` (Häkchen, `values: [an, aus]`, Standard `[true, false]`), `type: text` oder `type: secret` (mit `pattern` wie `[A-Za-z0-9_-]{8,32}`, Leerzeichen erlaubt). `description` erscheint als Hinweis neben dem Feld und darf Platzhalter wie `{SERVERFILES_DIR}` enthalten. `role: leitung` macht eine Einstellung nur für die Spielleitung sichtbar.
+  - `settings`: Felder für das Einstellungs-Formular. `type: choice` (Standard, mit `choices`, Werte nur `A-Z a-z 0-9 _ . : -`, optional als `{value, title}`), `type: bool` (Häkchen, `values: [an, aus]`, Standard `[true, false]`), `type: text` oder `type: secret` (mit `pattern` wie `[A-Za-z0-9_-]{8,32}`, Leerzeichen erlaubt). `description` erscheint als Hinweis neben dem Feld und darf Platzhalter wie `{SERVERFILES_DIR}` enthalten. `role: leitung` macht eine Einstellung nur für die Spielleitung sichtbar. `suggestions` (nur bei `text`) ist eine Liste zum Antippen, eigene Eingaben bleiben möglich. Nur mit `workshop: garrysmod`: `convar` (Konsolenvariable, die der Server beim Start setzt, nur bei `choice` und `bool`) und `gamemode` (gilt dann nur in diesem Spielmodus).
   - `info`: Zeilen für *Server-Infos*, entweder `key` (Wert aus der `.env`) oder `value` mit Platzhaltern wie `{HOST}:{QUERY_PORT}`. `role: leitung` erscheint nur unter *Admin-Infos*.
-  - Optional: `map_key` (welche Variable als Map erscheint, Standard `MAP`, auch eine Liste: der erste gesetzte Wert zählt), `require` (Pflichtwerte vor dem Start, mit `key`, `title`, `hint`), `hint` (Hinweis nach `gs add-game`), `whitelist: minecraft`, `accept` (Zustimmung wie die Minecraft-EULA, mit `key`, `title`, `url`), `managed_params` (für `gs template-update`).
+  - Optional: `map_key` (welche Variable als Map erscheint, Standard `MAP`, auch eine Liste: der erste gesetzte Wert zählt), `require` (Pflichtwerte vor dem Start, mit `key`, `title`, `hint`), `hint` (Hinweis nach `gs add-game`), `whitelist: minecraft`, `workshop: garrysmod` (Workshop-Sammlungen für Admins; die `docker-compose.yml` muss dann `./gs-files:/opt/custom:ro` einbinden), `accept` (Zustimmung wie die Minecraft-EULA, mit `key`, `title`, `url`), `managed_params` (für `gs template-update`).
 
 ## Releases
 

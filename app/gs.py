@@ -102,7 +102,16 @@ ACCESS_ROLES = {"spieler": "Spielt mit", "leitung": "Spielleitung", "aus": "Sieh
 RAM_RE = re.compile(r"[0-9]{1,4}")
 RAM_DEFAULT_GB = 16
 RAM_MAX_GB = 1024
-TEMPLATE_GAME_KEYS = ("map_key", "idle_minutes", "whitelist", "settings", "info", "accept", "require")
+TEMPLATE_GAME_KEYS = ("map_key", "idle_minutes", "whitelist", "workshop", "settings", "info", "accept", "require")
+# Garry's Mod: Workshop-Sammlungen (nur Admins) und Konsolenvariablen aus den Einstellungen
+CONVAR_RE = re.compile(r"[a-z][a-z0-9_]{0,40}")
+GAMEMODE_RE = re.compile(r"[a-z0-9_]{1,32}")
+WORKSHOP_ID_RE = re.compile(r"[0-9]{1,20}")
+WORKSHOP_LINK_RE = r"[A-Za-z0-9:/?=&._%-]{1,300}"
+WORKSHOP_MAX = 50          # Sammlungen pro Server
+WORKSHOP_MAX_ITEMS = 3000  # Addons pro Server, über alle aktiven Sammlungen
+STEAM_API = "https://api.steampowered.com/ISteamRemoteStorage"
+GMOD_APP_ID = 4000
 MIN_PASSWORD = 10
 QUERY_TYPES = ("a2s", "minecraft", "tcpconn", "none")
 MC_NAME_RE = re.compile(r"[A-Za-z0-9_]{3,16}")
@@ -415,6 +424,8 @@ def validate(cfg):
             die(f"{where}: map_key muss ein Variablenname in Großbuchstaben (oder eine Liste davon) sein, z.B. LEVEL")
         if g.get("whitelist") not in (None, "minecraft"):
             die(f"{where}: whitelist kennt nur den Wert minecraft")
+        if g.get("workshop") not in (None, "garrysmod"):
+            die(f"{where}: workshop kennt nur den Wert garrysmod")
         for key in ("leaders", "hidden_for"):
             v = g.get(key) or []
             if not isinstance(v, list) or not all(isinstance(u, str) and USER_RE.fullmatch(u) for u in v):
@@ -489,6 +500,24 @@ def validate(cfg):
                 m = PATTERN_RE.fullmatch(str(s.get("pattern", "")))
                 if not m or int(m.group(2)) > int(m.group(3)) or int(m.group(3)) > 64:
                     die(f"{where}: Einstellung {s['key']} braucht 'pattern' wie [A-Za-z0-9_-]{{8,32}}")
+            if "suggestions" in s:
+                sug = s["suggestions"]
+                if stype != "text" or not isinstance(sug, list) or len(sug) > 100:
+                    die(f"{where}: Einstellung {s['key']}: suggestions gibt es nur bei type text, als Liste")
+                for c in sug:
+                    v = c.get("value") if isinstance(c, dict) else c
+                    if not VALUE_RE.fullmatch(str(v)) or not re.fullmatch(s["pattern"], str(v)):
+                        die(f"{where}: Vorschlag '{v}' bei {s['key']} passt nicht zum Muster")
+                    if isinstance(c, dict) and "title" in c:
+                        check_title(c["title"], f"{where}, Vorschlag bei {s['key']}")
+            if "convar" in s or "gamemode" in s:
+                # Wird als Lua-Datei auf den Server geschrieben, daher nur feste Werte aus der Vorlage
+                if g.get("workshop") != "garrysmod" or stype not in ("choice", "bool"):
+                    die(f"{where}: Einstellung {s['key']}: convar gibt es nur bei Garry's Mod und type choice oder bool")
+                if not (isinstance(s.get("convar"), str) and CONVAR_RE.fullmatch(s["convar"])):
+                    die(f"{where}: Einstellung {s['key']}: convar muss ein Konsolenbefehl wie ttt_traitor_pct sein")
+                if "gamemode" in s and not (isinstance(s["gamemode"], str) and GAMEMODE_RE.fullmatch(s["gamemode"])):
+                    die(f"{where}: Einstellung {s['key']}: gamemode muss ein Ordnername wie terrortown sein")
         stack_env = read_env(os.path.join(STACKS, name, ".env"))
         if stack_env and stack_env.get("GAME_IP") != str(ip):
             die(f"{where}: GAME_IP in stacks/{name}/.env ({stack_env.get('GAME_IP')}) weicht von games.yml ({ip}) ab")
@@ -677,6 +706,11 @@ def setting_argument(s, current, name="wert"):
         arg["description"] = pattern_hint(s["pattern"])
         if current is not None and re.fullmatch(s["pattern"], current):
             arg["default"] = current
+        sug = [(str(c["value"]), str(c.get("title") or c["value"])) if isinstance(c, dict) else (str(c), str(c))
+               for c in s.get("suggestions") or []]
+        if sug:
+            # Auswahlliste zum Antippen, eigene Eingaben bleiben möglich
+            arg["suggestions"] = dict(sug)
     else:
         arg["type"] = "password"  # wird von OliveTin in Protokollen geschwärzt
         arg["description"] = "Leer lassen, um es nicht zu ändern. " + pattern_hint(s["pattern"])
@@ -685,14 +719,19 @@ def setting_argument(s, current, name="wert"):
     return arg
 
 
-def settings_action_args(settings, stack_env, cfg):
+def settings_action_args(settings, stack_env, cfg, extra_suggestions=None):
     """Ein Formular für mehrere Einstellungen: Argumente s_<key> und die passenden KEY=... für game.sh.
-    Platzhalter wie {SERVERFILES_DIR} in den Erklärtexten werden mit den Werten des Spiels gefüllt."""
+    Platzhalter wie {SERVERFILES_DIR} in den Erklärtexten werden mit den Werten des Spiels gefüllt.
+    extra_suggestions: {KEY: [Wert, ...]}, z.B. Maps aus den Workshop-Sammlungen."""
     args, pairs = [], []
     for st in settings:
         an = "s_" + st["key"].lower()
         if st.get("description"):
             st = dict(st, description=render_info(st["description"], stack_env, cfg))
+        more = [v for v in (extra_suggestions or {}).get(st["key"], [])
+                if st.get("type") == "text" and re.fullmatch(st["pattern"], v)]
+        if more:
+            st = dict(st, suggestions=list(st.get("suggestions") or []) + more)
         args.append(setting_argument(st, stack_env.get(st["key"]), an))
         pairs.append(f"{st['key']}={{{{ {an} }}}}")
     return args, pairs
@@ -772,14 +811,16 @@ def gen_dashboard(cfg, games, users):
         # sieht stattdessen eines mit allen Einstellungen. Eigene Liste, damit Leitung und Admins nicht
         # zwei Einstellungs-Knöpfe sehen.
         plain = [u for u in players if u not in leaders and u not in hidden]
+        ws = load_workshop(n) if g.get("workshop") == "garrysmod" else []
+        extra = {"MAP": sorted({m for e in ws if e["active"] for m in e["maps"]})}
         if mine and plain:
             mit = acl_name("mit", g)
             ot["accessControlLists"].append({"name": mit, "matchUsernames": plain, "permissions": perms})
-            fargs, pairs = settings_action_args(mine, stack_env, cfg)
+            fargs, pairs = settings_action_args(mine, stack_env, cfg, extra)
             items.append(action(f"Einstellungen · {t}", "⚙️", mit,
                                 [game_sh, "settings", n, "spieler", *pairs], 600, fargs))
         if settings:
-            fargs, pairs = settings_action_args(settings, stack_env, cfg)
+            fargs, pairs = settings_action_args(settings, stack_env, cfg, extra)
             lead_items.append(action(f"Alle Einstellungen · {t}", "⚙️", leit,
                                      [game_sh, "settings", n, "leitung", *pairs], 600, fargs))
         if g.get("whitelist") == "minecraft":
@@ -790,6 +831,28 @@ def gen_dashboard(cfg, games, users):
             items.append(action(f"Freigeschaltete Spieler · {t}", "📋", spiel, [game_sh, "whitelist", n, "list"], 30))
             lead_items.append(action(f"Spieler entfernen · {t}", "➖", leit,
                                      [game_sh, "whitelist", n, "remove", "{{ spielername }}"], 60, [dict(name_arg)]))
+        if g.get("workshop") == "garrysmod":
+            # Nur Admins: Workshop-Inhalte laufen als Lua-Code auf dem Server und bei allen Spielern
+            lead_items.append(action(
+                f"Workshop-Sammlung hinzufügen · {t}", "🧩", "admins", [game_sh, "workshop", n, "add", "{{ link }}"], 900,
+                [{"name": "link", "title": "Link oder ID", "type": f"regex:{WORKSHOP_LINK_RE}",
+                  "description": "Link zur Sammlung (oder zu einem einzelnen Addon) im Steam Workshop von Garry's Mod, "
+                                 "z.B. https://steamcommunity.com/sharedfiles/filedetails/?id=123456789. "
+                                 "Die Sammlung muss öffentlich oder nicht gelistet sein. Sie ist danach gleich aktiv."}]))
+            if ws:
+                wargs, wpairs = [], []
+                for e in ws:
+                    wargs.append({"name": f"w_{e['id']}", "title": workshop_label(e), "type": "checkbox",
+                                  "default": "1" if e["active"] else "0"})
+                    wpairs.append(f"{e['id']}={{{{ w_{e['id']} }}}}")
+                wargs.append({"name": "entfernen", "title": "Sammlung entfernen",
+                              "choices": [{"value": "-", "title": "keine"}] +
+                                         [{"value": e["id"], "title": workshop_label(e)} for e in ws],
+                              "default": "-"})
+                wargs[0]["description"] = ("Angehakt = aktiv: Der Server lädt sie beim Start, Spieler laden sie beim "
+                                           "Beitreten. Läuft der Server, startet er dafür neu.")
+                lead_items.append(action(f"Workshop-Sammlungen · {t}", "🧩", "admins",
+                                         [game_sh, "workshop", n, "set", *wpairs, "entfernen={{ entfernen }}"], 900, wargs))
         if g.get("accept"):
             lead_items.append(action(f"{g['accept']['title']} · {t}", "✅", leit, python_cmd("accept", n), 30))
         lead_items.insert(0, action(f"Admin-Infos · {t}", "🔐", leit, python_cmd("info", n, "leitung"), 30))
@@ -1947,6 +2010,325 @@ def cmd_whitelist(args):
         print(f"{player} ist {done}. Der Server lädt gerade noch, es gilt spätestens ab dem nächsten Start.")
 
 
+# ------------------------------------------------------------------ Garry's Mod: Workshop und Einstellungen
+# Die Sammlungen stehen in stacks/<name>/workshop.json. Vor jedem Start schreibt gs daraus und aus den
+# Einstellungen Dateien nach stacks/<name>/gs-files/. Die Vorlage bindet den Ordner als /opt/custom ein,
+# das ich777-Image führt /opt/custom/user.sh vor dem Serverstart aus, und das kopiert die Dateien
+# in den Spielordner. Nur Admins dürfen Sammlungen hinzufügen: Addons sind Lua-Code, der auf dem Server
+# und bei allen Spielern läuft.
+GS_FILES = "gs-files"
+LUA_PREFIX = "gameserver_stack_"
+MAP_NAME_RE = re.compile(r"[a-z0-9]{1,8}_[a-z0-9_]{1,55}")  # z.B. ttt_minecraft_b5, gm_construct
+GS_FILES_HEADER = "Erzeugt von gameserver-stack aus dem Dashboard. Änderungen hier gehen beim nächsten Start verloren."
+USER_SH = """#!/bin/bash
+# """ + GS_FILES_HEADER + """
+# Das ich777-Image führt diese Datei vor jedem Start aus. Sie übernimmt Workshop-Liste und Einstellungen.
+src=/opt/custom
+dst="${SERVER_DIR:-/serverdata/serverfiles}/garrysmod"
+mkdir -p "$dst/cfg" "$dst/lua/autorun/server" || exit 1
+cp -f "$src/srcds_workshop_ids.txt" "$dst/cfg/srcds_workshop_ids.txt" || exit 1
+rm -f "$dst/lua/autorun/server/""" + LUA_PREFIX + """"*.lua
+cp -f "$src/""" + LUA_PREFIX + """"*.lua "$dst/lua/autorun/server/" || exit 1
+echo "---gameserver-stack: Workshop-Liste und Einstellungen übernommen---"
+"""
+
+
+def clean_title(v, limit=50):
+    """Titel aus dem Steam Workshop (fremder Text) für Dashboard und Konsole entschärfen."""
+    t = re.sub(r"[\x00-\x1f\x7f<>&\"`$\\]+", " ", str(v or ""))
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:limit].strip() or "ohne Namen"
+
+
+def workshop_label(e):
+    n = len(e["items"])
+    what = "Addon" if e["kind"] == "addon" else f"Sammlung, {n} {'Addon' if n == 1 else 'Addons'}"
+    return f"{e['title']} ({what})"
+
+
+def load_workshop(name):
+    data = load_json(os.path.join(STACKS, name, "workshop.json")) or {}
+    out, seen = [], set()
+    for e in data.get("entries") or []:
+        if not isinstance(e, dict) or not WORKSHOP_ID_RE.fullmatch(str(e.get("id", ""))) or str(e["id"]) in seen:
+            continue
+        seen.add(str(e["id"]))
+        out.append({"id": str(e["id"]), "title": clean_title(e.get("title")),
+                    "kind": "addon" if e.get("kind") == "addon" else "collection",
+                    "active": e.get("active") is True,
+                    "items": [str(i) for i in e.get("items") or [] if WORKSHOP_ID_RE.fullmatch(str(i))][:WORKSHOP_MAX_ITEMS],
+                    "maps": [str(m) for m in e.get("maps") or [] if MAP_NAME_RE.fullmatch(str(m))][:200]})
+    return out[:WORKSHOP_MAX]
+
+
+def save_workshop(name, entries):
+    write_file(os.path.join(STACKS, name, "workshop.json"),
+               json.dumps({"entries": entries}, ensure_ascii=False, indent=1) + "\n")
+
+
+def steam_post(method, params):
+    import urllib.parse
+    import urllib.request
+    req = urllib.request.Request(f"{STEAM_API}/{method}/v1/", data=urllib.parse.urlencode(params).encode(),
+                                 headers={"User-Agent": "gameserver-stack"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        d = json.loads(r.read(16 * 1024 * 1024))
+    resp = d.get("response") if isinstance(d, dict) else None
+    if not isinstance(resp, dict):
+        raise ValueError("unerwartete Antwort")
+    return resp
+
+
+def steam_details(ids):
+    """{ID: Angaben} aus GetPublishedFileDetails, in Paketen zu 100."""
+    out = {}
+    for i in range(0, len(ids), 100):
+        chunk = ids[i:i + 100]
+        params = {"itemcount": len(chunk), **{f"publishedfileids[{k}]": v for k, v in enumerate(chunk)}}
+        for f in steam_post("GetPublishedFileDetails", params).get("publishedfiledetails") or []:
+            if isinstance(f, dict) and str(f.get("publishedfileid")) in chunk:
+                out[str(f["publishedfileid"])] = f
+    return out
+
+
+def steam_children(ids):
+    """{Sammlungs-ID: [(Kind-ID, ist Sammlung)]}. IDs, die keine Sammlung sind, fehlen im Ergebnis."""
+    out = {}
+    for i in range(0, len(ids), 100):
+        chunk = ids[i:i + 100]
+        params = {"collectioncount": len(chunk), **{f"publishedfileids[{k}]": v for k, v in enumerate(chunk)}}
+        for c in steam_post("GetCollectionDetails", params).get("collectiondetails") or []:
+            if not isinstance(c, dict) or c.get("result") != 1 or str(c.get("publishedfileid")) not in chunk:
+                continue
+            out[str(c["publishedfileid"])] = [
+                (str(x["publishedfileid"]), x.get("filetype") == 2) for x in c.get("children") or []
+                if isinstance(x, dict) and WORKSHOP_ID_RE.fullmatch(str(x.get("publishedfileid", "")))]
+    return out
+
+
+def is_gmod_item(f):
+    return isinstance(f, dict) and f.get("result") == 1 and str(f.get("consumer_app_id")) == str(GMOD_APP_ID) \
+        and not f.get("banned")
+
+
+def workshop_resolve(wid):
+    """(Art, Titel, Addon-IDs, Map-Namen) einer Sammlung oder eines einzelnen Addons.
+    Verschachtelte Sammlungen werden aufgelöst. LookupError: gibt es nicht oder nicht für Garry's Mod,
+    RuntimeError: Steam nicht erreichbar."""
+    try:
+        top = steam_details([wid]).get(wid)
+        if not top or top.get("result") != 1:
+            raise LookupError(f"{wid} gibt es im Steam Workshop nicht, oder die Sammlung ist privat "
+                              "(sie muss öffentlich oder nicht gelistet sein)")
+        if not is_gmod_item(top):
+            raise LookupError(f"{wid} gehört nicht zu Garry's Mod oder wurde gesperrt")
+        kids = steam_children([wid])
+        if wid not in kids:
+            kind, items = "addon", [wid]
+            details = {wid: top}
+        else:
+            kind, items, seen, level = "collection", [], {wid}, kids
+            for _ in range(5):  # höchstens fünf Ebenen verschachtelter Sammlungen
+                todo = []
+                for children in level.values():
+                    for kid, is_coll in children:
+                        if kid not in seen:
+                            seen.add(kid)
+                            (todo if is_coll else items).append(kid)
+                if not todo or len(items) >= WORKSHOP_MAX_ITEMS:
+                    break
+                level = steam_children(todo)
+            items = items[:WORKSHOP_MAX_ITEMS]
+            details = steam_details(items)
+        ok, maps = [], set()
+        for i in items:
+            f = details.get(i)
+            if not is_gmod_item(f):
+                continue  # gelöscht, privat, gesperrt oder für ein anderes Spiel
+            ok.append(i)
+            tags = {str(t.get("tag", "")).lower() for t in f.get("tags") or [] if isinstance(t, dict)}
+            title = str(f.get("title", "")).strip().lower()
+            if "map" in tags and MAP_NAME_RE.fullmatch(title):
+                maps.add(title)
+        return kind, clean_title(top.get("title")), ok, sorted(maps)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise RuntimeError(f"Steam Workshop nicht erreichbar ({e})") from None
+
+
+def parse_workshop_id(text):
+    text = str(text or "").strip()
+    m = re.search(r"[?&]id=([0-9]{1,20})(?:&|$)", text) if "id=" in text else None
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[0-9]{1,20}", text):
+        return text
+    die("Das ist kein Link zum Steam Workshop. Erwartet z.B. "
+        "https://steamcommunity.com/sharedfiles/filedetails/?id=123456789 oder nur die Zahl.")
+
+
+def gen_workshop_files(g, env, entries):
+    """{Dateiname: Inhalt} für stacks/<name>/gs-files."""
+    ids, seen = [], set()
+    for e in entries:
+        if e["active"]:
+            for i in e["items"]:
+                if i not in seen:
+                    seen.add(i)
+                    ids.append(i)
+    if len(ids) > WORKSHOP_MAX_ITEMS:
+        log(f"Mehr als {WORKSHOP_MAX_ITEMS} Addons aktiv, nur die ersten werden geladen.")
+        ids = ids[:WORKSHOP_MAX_ITEMS]
+    kv = [f"// {GS_FILES_HEADER}", '"gameserver_stack"', "{"]
+    kv += [f'\t"{n}"\t{{ "wsid"\t"{i}" }}' for n, i in enumerate(ids, 1)]
+    kv.append("}")
+    ws = [f"-- {GS_FILES_HEADER}",
+          "-- Spieler laden diese Workshop-Inhalte beim Beitreten herunter.",
+          "for _, id in ipairs({" + ", ".join(f'"{i}"' for i in ids) + "}) do",
+          "\tresource.AddWorkshop(id)",
+          "end"]
+    # Konsolenvariablen aus den Einstellungen (z.B. TTT), je Spielmodus
+    groups = {}
+    for s in g.get("settings") or []:
+        if "convar" not in s:
+            continue
+        v = env.get(s["key"], "")
+        if s.get("type") == "bool":
+            on, off = bool_values(s)
+            v = on if v in ("1", on) else off
+        elif v not in dict(choice_values(s)):
+            continue  # unbekannter Wert: Standard des Spiels lassen
+        if VALUE_RE.fullmatch(v):
+            groups.setdefault(s.get("gamemode", "*"), []).append((s["convar"], v))
+    st = [f"-- {GS_FILES_HEADER}", "local werte = {"]
+    for gm in sorted(groups):
+        st.append(f'\t["{gm}"] = {{')
+        st += [f'\t\t{{"{c}", "{v}"}},' for c, v in groups[gm]]
+        st.append("\t},")
+    st += ["}",
+           'hook.Add("Initialize", "gameserver_stack_settings", function()',
+           "\tfor _, gm in ipairs({\"*\", engine.ActiveGamemode()}) do",
+           "\t\tfor _, w in ipairs(werte[gm] or {}) do",
+           "\t\t\tlocal cv = GetConVar(w[1])",
+           "\t\t\tif cv then cv:SetString(w[2]) end",
+           "\t\tend",
+           "\tend",
+           "end)"]
+    return {"user.sh": USER_SH, "srcds_workshop_ids.txt": "\n".join(kv) + "\n",
+            f"{LUA_PREFIX}workshop.lua": "\n".join(ws) + "\n", f"{LUA_PREFIX}settings.lua": "\n".join(st) + "\n"}
+
+
+def prepare_game_files(g, refresh=False):
+    """Garry's Mod: Dateien für den Server schreiben. refresh: aktive Sammlungen vorher bei Steam neu abfragen
+    (beim Start), bei Fehlern gilt der letzte Stand."""
+    if g.get("workshop") != "garrysmod":
+        return
+    name = g["name"]
+    sdir = os.path.join(STACKS, name)
+    entries = load_workshop(name)
+    if refresh and any(e["active"] for e in entries):
+        changed = False
+        for e in entries:
+            if not e["active"]:
+                continue
+            try:
+                kind, title, items, maps = workshop_resolve(e["id"])
+            except (LookupError, RuntimeError) as ex:
+                log(f"Workshop: {e['title']} nicht aktualisiert, es gilt der letzte Stand ({ex})")
+                continue
+            if (kind, title, items, maps) != (e["kind"], e["title"], e["items"], e["maps"]):
+                e.update(kind=kind, title=title, items=items, maps=maps)
+                changed = True
+        if changed:
+            save_workshop(name, entries)
+    for fn, content in gen_workshop_files(g, read_env(os.path.join(sdir, ".env")), entries).items():
+        write_file(os.path.join(sdir, GS_FILES, fn), content, 0o755 if fn.endswith(".sh") else 0o644)
+    if "/opt/custom" not in (read_text(os.path.join(sdir, "docker-compose.yml")) or ""):
+        log(f"Hinweis: Die docker-compose.yml von {name} ist älter und übernimmt Workshop und TTT-Einstellungen "
+            f"noch nicht. Einmal 'gs template-update {name}' ausführen.")
+
+
+def cmd_workshop(args):
+    """Workshop-Sammlungen (Dashboard: nur Admins). Exit 3: nichts geändert, game.sh startet dann nichts neu."""
+    need_root()
+    with lock():
+        g = find_game(validate(load_cfg()), args.name)
+        if g.get("workshop") != "garrysmod":
+            die(f"{g['title']} hat keine Workshop-Sammlungen")
+        entries = load_workshop(args.name)
+        if args.op == "list":
+            if not entries:
+                print("Noch keine Workshop-Sammlungen.")
+            for e in entries:
+                print(f"  {'an ' if e['active'] else 'aus'}  {e['id']}  {workshop_label(e)}")
+            return
+        by_id = {e["id"]: e for e in entries}
+        msgs = []
+        if args.op == "add":
+            wid = parse_workshop_id(args.values[0] if args.values else "")
+            if wid in by_id:
+                if by_id[wid]["active"]:
+                    print(f"{workshop_label(by_id[wid])} ist schon da und aktiv.")
+                    sys.exit(3)
+                by_id[wid]["active"] = True
+                msgs.append(f"{workshop_label(by_id[wid])} ist schon da, jetzt wieder aktiv.")
+            else:
+                if len(entries) >= WORKSHOP_MAX:
+                    die(f"Höchstens {WORKSHOP_MAX} Sammlungen pro Server. Erst eine entfernen.")
+                try:
+                    kind, title, items, maps = workshop_resolve(wid)
+                except (LookupError, RuntimeError) as e:
+                    die(str(e))
+                e = {"id": wid, "title": title, "kind": kind, "active": True, "items": items, "maps": maps}
+                entries.append(e)
+                msgs.append(f"{workshop_label(e)} hinzugefügt und aktiv.")
+                if maps:
+                    msgs.append("Maps darin: " + ", ".join(maps[:15]) + (" …" if len(maps) > 15 else ""))
+                if kind == "collection" and not items:
+                    msgs.append("Hinweis: Die Sammlung ist leer oder enthält nichts für Garry's Mod.")
+        elif args.op in ("on", "off", "remove"):
+            wid = args.values[0] if args.values else ""
+            if wid not in by_id:
+                die(f"Keine Sammlung mit der ID {wid}. Alle anzeigen: gs workshop {args.name} list")
+            e = by_id[wid]
+            if args.op == "remove":
+                entries.remove(e)
+                msgs.append(f"{workshop_label(e)} entfernt.")
+            elif e["active"] == (args.op == "on"):
+                print(f"{workshop_label(e)} ist schon {'aktiv' if e['active'] else 'aus'}.")
+                sys.exit(3)
+            else:
+                e["active"] = args.op == "on"
+                msgs.append(f"{workshop_label(e)}: {'aktiv' if e['active'] else 'aus'}")
+        else:  # set: Formular aus dem Dashboard, <id>=1|0 ... entfernen=<id>|-
+            remove = None
+            for pair in args.values:
+                key, sep, value = pair.partition("=")
+                if key == "entfernen" and sep:
+                    if value not in ("-", "") and value not in by_id:
+                        die("Diese Sammlung gibt es nicht mehr. Bitte die Seite neu laden.")
+                    remove = by_id.get(value)
+                elif key in by_id and value in ("1", "0", "true", "false"):
+                    on = value in ("1", "true")
+                    if by_id[key]["active"] != on:
+                        by_id[key]["active"] = on
+                        msgs.append(f"{workshop_label(by_id[key])}: {'aktiv' if on else 'aus'}")
+                else:
+                    die("Diese Sammlung gibt es nicht mehr. Bitte die Seite neu laden.")
+            if remove is not None:
+                entries.remove(remove)
+                msgs.append(f"{workshop_label(remove)} entfernt.")
+        if not msgs:
+            print("Keine Änderung.")
+            sys.exit(3)
+        save_workshop(args.name, entries)
+        prepare_game_files(g)
+    for m in msgs:
+        print(m)
+    active = sum(1 for e in entries if e["active"])
+    print(f"Aktiv: {active} von {len(entries)} Sammlungen.")
+    regenerate_quietly()
+
+
 # ------------------------------------------------------------------ Einstellungen, Infos, Zugriff
 def find_game(games, name):
     g = next((x for x in games if x["name"] == name), None)
@@ -1993,6 +2375,7 @@ def cmd_set_setting(args):
         die(f"{args.key} ist für {g['title']} nicht über das Dashboard änderbar")
     value, shown = check_setting(s, args.value)
     set_env_value(os.path.join(STACKS, args.name, ".env"), args.key, value)
+    prepare_game_files(g)
     print(f"{s['title']} geändert." if s.get("type") == "secret" else f"{s['title']}: {shown}")
     regenerate_quietly()
 
@@ -2022,6 +2405,7 @@ def cmd_set_settings(args):
         sys.exit(3)
     for s, value, _ in changes:
         set_env_value(path, s["key"], value)
+    prepare_game_files(g)
     for s, _, shown in changes:
         print(f"{s['title']} geändert." if s.get("type") == "secret" else f"{s['title']}: {shown}")
     regenerate_quietly()
@@ -2064,6 +2448,7 @@ def cmd_precheck(args):
     for r in g.get("require") or []:
         if not env.get(r["key"], ""):
             die(f"Der Server startet erst, wenn {r['title']} eingetragen ist. " + str(r.get("hint", "")))
+    prepare_game_files(g, refresh=True)
 
 
 def render_info(text, env, cfg):
@@ -2092,6 +2477,10 @@ def cmd_info(args):
         for s in g.get("settings") or []:
             if s.get("type") != "secret":
                 print(f"  {s['title']}: {env.get(s['key'], '') or '(leer)'}")
+        if g.get("workshop") == "garrysmod":
+            ws = load_workshop(args.name)
+            print("  Workshop: " + ("; ".join(f"{workshop_label(e)} {'an' if e['active'] else 'aus'}" for e in ws)
+                                    or "keine Sammlungen"))
     if not cfg["gateway"].get("public_host"):
         print("Hinweis für Admins: gateway.public_host in games.yml setzen, dann steht hier die echte Adresse.")
 
@@ -2571,6 +2960,11 @@ def main():
     w.add_argument("op", choices=("add", "remove", "list"))
     w.add_argument("player", nargs="?")
     w.set_defaults(fn=cmd_whitelist)
+    w = sub.add_parser("workshop", help="Workshop-Sammlungen (Garry's Mod)")
+    w.add_argument("name")
+    w.add_argument("op", choices=("list", "add", "on", "off", "remove", "set"))
+    w.add_argument("values", nargs="*")
+    w.set_defaults(fn=cmd_workshop)
     d = sub.add_parser("del-user")
     d.add_argument("name")
     d.set_defaults(fn=cmd_del_user)
