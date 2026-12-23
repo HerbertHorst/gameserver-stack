@@ -1538,8 +1538,13 @@ def isolation_script(subnet, gw_ip, dash_ip, on=True):
     ipt = "iptables -w"
     lines = [
         "set -u",
-        "command -v iptables >/dev/null 2>&1 || { echo 'FEHLT: iptables'; exit 3; }",
-        f"{ipt} -nL DOCKER-USER >/dev/null 2>&1 || {{ echo 'FEHLT: DOCKER-USER'; exit 4; }}",
+        # Der Hilfscontainer bringt seinen eigenen Suchpfad mit (ohne sbin). iptables liegt auf Unraid
+        # in /usr/sbin, deshalb hier den Pfad des Hosts setzen.
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH",
+        # Alles auf einen Kanal: Bei einem Fehler liefert Docker nur die Fehlerausgabe zurück.
+        "exec 1>&2",
+        "command -v iptables >/dev/null 2>&1 || { echo 'iptables auf dem Host nicht gefunden'; exit 3; }",
+        f"{ipt} -nL DOCKER-USER >/dev/null 2>&1 || {{ echo 'Kette DOCKER-USER fehlt:'; {ipt} -nL DOCKER-USER 2>&1 | tail -n 2; exit 4; }}",
         # alte Sprünge entfernen, dann die Ketten neu füllen oder löschen
         f"while {ipt} -D DOCKER-USER -s {subnet} -j GS-ISOLATE 2>/dev/null; do :; done",
         f"while {ipt} -D INPUT -s {subnet} -j GS-ISOLATE-IN 2>/dev/null; do :; done",
@@ -1589,6 +1594,8 @@ def apply_isolation(client):
     except Exception as e:
         err = getattr(e, "stderr", None)
         text = (err.decode(errors="replace") if isinstance(err, bytes) else str(err or e)).strip()
+        code = getattr(e, "exit_status", None)
+        text = f"{text or 'keine Ausgabe'} (Exit-Code {code})" if code is not None else (text or repr(e))
     if "AN" in text.split():
         log(f"Heimnetz-Sperre für Spielserver: an (Spiele in {subnet} erreichen Heimnetz, Unraid und Dashboard nicht)")
         return True

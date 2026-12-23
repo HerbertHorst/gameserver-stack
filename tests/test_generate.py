@@ -472,6 +472,10 @@ def test_vps(root, env):
     assert iso.index("-d 172.30.0.3 -j DROP") < iso.index("-d 172.30.0.0/24 -j RETURN"), "Dashboard gesperrt"
     assert iso.index("--dport 53 -j RETURN") < iso.index("-d 10.0.0.0/8 -j DROP"), "DNS bleibt erlaubt"
     assert iso.count("-D DOCKER-USER") == 1 and "while" in iso, "mehrfach ausführbar ohne doppelte Sprünge"
+    # Der Hilfscontainer reicht seinen Suchpfad ohne sbin weiter: das Skript setzt den des Hosts selbst,
+    # und alle Meldungen gehen auf die Fehlerausgabe, die Docker bei einem Abbruch zurückgibt
+    assert 0 < iso.index("PATH=/usr/local/sbin:") < iso.index("exec 1>&2") < iso.index("command -v iptables"), iso
+    assert "/usr/sbin" in iso.splitlines()[1] and "export PATH" in iso.splitlines()[1]
     off = gs.isolation_script("172.30.0.0/24", "172.30.0.2", "172.30.0.3", on=False)
     assert "-X GS-ISOLATE" in off and "-I DOCKER-USER" not in off and "AUS" in off
     for bad in (("172.30.0.0/24; reboot", "172.30.0.2", "172.30.0.3"), ("172.30.0.0/24", "x", "172.30.0.3")):
