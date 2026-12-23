@@ -307,10 +307,10 @@ def handle_vps(client, st, now):
         info = None
     manual = info is None and os.path.exists(WG_CONF)
     text, ok = tunnel_status(client, now) if info or manual else ("", False)
-    html = vps.status_html(info, text, ok, manual=manual)
-    if html != st.last:
-        write_file(os.path.join(ENT_DIR, "vps.json"), json.dumps({"Html": html}, ensure_ascii=False) + "\n", 0o600)
-        st.last = html
+    fields = vps.status_fields(info, text, ok, manual=manual)
+    if fields != st.last:
+        write_file(os.path.join(ENT_DIR, "vps.json"), json.dumps(fields, ensure_ascii=False) + "\n", 0o600)
+        st.last = fields
 
 
 def wait(seconds):

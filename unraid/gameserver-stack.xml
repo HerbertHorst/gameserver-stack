@@ -13,7 +13,7 @@
   <Category>GameServers: Tools:</Category>
   <WebUI>http://[IP]:[PORT:1337]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/HerbertHorst/gameserver-stack/main/unraid/gameserver-stack.xml</TemplateURL>
-  <ExtraParams>--init --restart=unless-stopped</ExtraParams>
+  <ExtraParams>--init --restart=unless-stopped --memory=2g --pids-limit=512</ExtraParams>
   <PostArgs/>
   <CPUset/>
   <Config Name="Admin-Name" Target="GS_ADMIN_USER" Default="" Mode="" Description="Dein Benutzername fürs Dashboard: Buchstaben, Ziffern, Punkt, - und _. Beim Anmelden zählt die Schreibweise." Type="Variable" Display="always" Required="true" Mask="false"></Config>
@@ -23,5 +23,6 @@
   <Config Name="Projektordner" Target="/mnt/user/appdata/gameserver-stack" Default="/mnt/user/appdata/gameserver-stack" Mode="rw" Description="Spieleliste, Benutzer, WireGuard-Schlüssel und Stacks. Containerpfad und Hostpfad müssen gleich sein, und STACK_ROOT muss denselben Pfad haben." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/gameserver-stack</Config>
   <Config Name="Docker-Socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="rw" Description="Zum Starten und Stoppen der Spiel-Container." Type="Path" Display="advanced" Required="true" Mask="false">/var/run/docker.sock</Config>
   <Config Name="STACK_ROOT" Target="STACK_ROOT" Default="/mnt/user/appdata/gameserver-stack" Mode="" Description="Muss genau dem Projektordner entsprechen." Type="Variable" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/gameserver-stack</Config>
+  <Config Name="Spielserver vom Heimnetz trennen" Target="GS_ISOLATE" Default="1|0" Mode="" Description="1 = Spielserver erreichen das Internet, aber nicht dein Heimnetz, Unraid selbst und das Dashboard (Firewall-Regeln auf Unraid, werden bei jedem Start gesetzt). 0 = keine Sperre." Type="Variable" Display="always" Required="false" Mask="false">1</Config>
   <Config Name="Zeitzone" Target="TZ" Default="Europe/Berlin" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Berlin</Config>
 </Container>

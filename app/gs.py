@@ -964,7 +964,7 @@ def vps_fieldset(cfg, action, game_sh, ot):
          "description": "Nur nötig, um eine alte Verbindung (z.B. aus Version 1) zu ersetzen oder wenn ein Schlüssel "
                         "in falsche Hände geraten ist. Danach muss der neue Befehl auf dem VPS laufen."},
     ]
-    items = [{"type": "display", "title": "{{ vps.Html }}", "cssClass": "gs-wide"},
+    items = [{"type": "display", "title": vps.STATUS_TEMPLATE, "cssClass": "gs-wide"},
              action("VPS verbinden", "🛰️", "admins",
                     python_cmd("vps-setup", "--", "{{ vps_ip }}", "{{ wg_port }}", "{{ dashboard }}", "{{ domain }}",
                                "{{ neue_schluessel }}"), 300, form),
@@ -1047,7 +1047,7 @@ def generate():
     if old_cfg and old_cfg.startswith(CONFIG_MARK) and structure_digest(old_cfg) != structure_digest(new_cfg):
         request_dashboard_restart()
     if not os.path.exists(VPS_ENTITY):
-        write_file(VPS_ENTITY, json.dumps({"Html": "Wird geprüft …"}, ensure_ascii=False) + "\n", 0o600)
+        write_file(VPS_ENTITY, json.dumps({"Title": "Wird geprüft …"}, ensure_ascii=False) + "\n", 0o600)
         poke_watcher()
     if not users:
         log("Noch keine Dashboard-Benutzer. Im Unraid-Template Admin-Name und -Passwort eintragen "
@@ -1502,11 +1502,87 @@ def ensure_files():
     os.makedirs(WG_DIR, mode=0o700, exist_ok=True)
 
 
+# Spielserver sollen ins Internet (Updates, Workshop), aber nicht ins Heimnetz, nicht auf Unraid selbst und
+# nicht ans Dashboard. Die Regeln setzt ein kurzlebiger Hilfscontainer mit den iptables von Unraid
+# (nsenter in die Namensräume des Hosts), damit sie zum Firewall-Backend von Docker passen.
+ISOLATE_PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16")
+
+
+def isolation_script(subnet, gw_ip, dash_ip, on=True):
+    """Shell-Skript für den Host. Eigene Ketten GS-ISOLATE (weitergeleitet, über DOCKER-USER) und
+    GS-ISOLATE-IN (an Unraid selbst). Gateway und Dashboard sind ausgenommen. Mehrfach ausführbar."""
+    subnet = str(ipaddress.ip_network(subnet))
+    gw_ip, dash_ip = str(ipaddress.ip_address(gw_ip)), str(ipaddress.ip_address(dash_ip))
+    ipt = "iptables -w"
+    lines = [
+        "set -u",
+        "command -v iptables >/dev/null 2>&1 || { echo 'FEHLT: iptables'; exit 3; }",
+        f"{ipt} -nL DOCKER-USER >/dev/null 2>&1 || {{ echo 'FEHLT: DOCKER-USER'; exit 4; }}",
+        # alte Sprünge entfernen, dann die Ketten neu füllen oder löschen
+        f"while {ipt} -D DOCKER-USER -s {subnet} -j GS-ISOLATE 2>/dev/null; do :; done",
+        f"while {ipt} -D INPUT -s {subnet} -j GS-ISOLATE-IN 2>/dev/null; do :; done",
+    ]
+    if not on:
+        lines += [f"{ipt} -F GS-ISOLATE 2>/dev/null; {ipt} -X GS-ISOLATE 2>/dev/null",
+                  f"{ipt} -F GS-ISOLATE-IN 2>/dev/null; {ipt} -X GS-ISOLATE-IN 2>/dev/null",
+                  "echo AUS", "exit 0"]
+        return "\n".join(lines) + "\n"
+    lines += ["set -e",
+              f"{ipt} -N GS-ISOLATE 2>/dev/null || {ipt} -F GS-ISOLATE",
+              f"{ipt} -N GS-ISOLATE-IN 2>/dev/null || {ipt} -F GS-ISOLATE-IN"]
+    for chain in ("GS-ISOLATE", "GS-ISOLATE-IN"):
+        lines += [f"{ipt} -A {chain} -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
+                  f"{ipt} -A {chain} -s {gw_ip} -j RETURN",
+                  f"{ipt} -A {chain} -s {dash_ip} -j RETURN",
+                  # Namensauflösung: Docker fragt im Netz des Containers den DNS-Server von Unraid
+                  f"{ipt} -A {chain} -p udp --dport 53 -j RETURN",
+                  f"{ipt} -A {chain} -p tcp --dport 53 -j RETURN"]
+    lines += [f"{ipt} -A GS-ISOLATE -d {dash_ip} -j DROP",
+              f"{ipt} -A GS-ISOLATE -d {gw_ip} -j DROP",
+              f"{ipt} -A GS-ISOLATE -d {subnet} -j RETURN"]
+    lines += [f"{ipt} -A GS-ISOLATE -d {n} -j DROP" for n in ISOLATE_PRIVATE]
+    lines += [f"{ipt} -A GS-ISOLATE -j RETURN",
+              f"{ipt} -A GS-ISOLATE-IN -j DROP",
+              f"{ipt} -I DOCKER-USER -s {subnet} -j GS-ISOLATE",
+              f"{ipt} -I INPUT -s {subnet} -j GS-ISOLATE-IN",
+              "echo AN"]
+    return "\n".join(lines) + "\n"
+
+
+def apply_isolation(client):
+    """Regeln auf Unraid setzen (GS_ISOLATE=0 schaltet sie ab). Fehler stoppen nichts, sie stehen im Log."""
+    on = os.environ.get("GS_ISOLATE", "1").strip().lower() not in ("0", "nein", "no", "false", "aus")
+    me = self_container(client)
+    if me is None:
+        log("Heimnetz-Sperre für Spielserver: übersprungen (Steuer-Container nicht gefunden)")
+        return None
+    subnet, gw_ip, dash_ip = net_params()
+    try:
+        out = client.containers.run(
+            me.image.id, entrypoint=["nsenter", "-t", "1", "-m", "-n", "--", "/bin/sh", "-c",
+                                     isolation_script(subnet, gw_ip, dash_ip, on)],
+            privileged=True, pid_mode="host", network_mode="host", remove=True, user="root",
+            labels={"gs.role": "helper"}, stdout=True, stderr=True)
+        text = out.decode(errors="replace").strip()
+    except Exception as e:
+        err = getattr(e, "stderr", None)
+        text = (err.decode(errors="replace") if isinstance(err, bytes) else str(err or e)).strip()
+    if "AN" in text.split():
+        log(f"Heimnetz-Sperre für Spielserver: an (Spiele in {subnet} erreichen Heimnetz, Unraid und Dashboard nicht)")
+        return True
+    if "AUS" in text.split():
+        log("Heimnetz-Sperre für Spielserver: aus (GS_ISOLATE=0)")
+        return False
+    log(f"WARNUNG: Heimnetz-Sperre für Spielserver nicht gesetzt: {text[-300:]}")
+    return None
+
+
 def apply_runtime(client):
     """Netz, Anbindung des Steuer-Containers und Gateway mit dem zuletzt erzeugten Stand herstellen."""
     subnet, _, dash_ip = net_params()
     net = ensure_network(client, subnet)
     connect_self(client, net, dash_ip)
+    apply_isolation(client)
     if os.path.exists(os.path.join(GEN, "core.env")) and os.path.exists(os.path.join(GEN, "gateway", "forward.sh")):
         return sync_gateway(client)
     log("Gateway nicht gestartet: es gibt noch keinen gültigen Stand von games.yml")

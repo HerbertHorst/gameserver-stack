@@ -280,7 +280,6 @@ def test_self_passwd(root, env):
 def test_vps(root, env):
     """VPS verbinden: Schlüssel, wg0.conf fürs Gateway, Befehl für den VPS, Anzeige im Dashboard."""
     import base64
-    import html
     sys.path.insert(0, os.path.join(REPO, "app"))
     import vps
     import watcher
@@ -340,7 +339,13 @@ def test_vps(root, env):
     assert f"PrivateKey = {vps_key}" in script and f"PublicKey = {vps.pubkey(w['private_key'])}" in script
     assert "ListenPort = 51900" in script and "AllowedIPs = 10.10.10.2/32" in script
     assert "198-51-100-20.sslip.io {" in script and "reverse_proxy 10.10.10.2:1337" in script
-    assert "@hash path */PasswordHash" in script
+    assert "@hash path */PasswordHash */PasswordHash/*" in script and "max_size 64KB" in script
+    # Anmeldeversuche: Caddy markiert sie, fail2ban sperrt nach 10 in 10 Minuten (getestet auf Ubuntu 26.04)
+    assert "@login path */LocalUserLogin */LocalUserLogin/*" in script and "header @login X-Gs-Login 1" in script
+    assert "fail2ban" in script and "@@" not in script, "alle Platzhalter ersetzt"
+    f2b = script.split("<<'GS_EOF_F2BJ'\n")[1].split("GS_EOF_F2BJ")[0]
+    assert "maxretry = 10" in f2b and "port = http,https" in f2b and vps.CADDY_LOG in f2b, f2b
+    assert '"X-Gs-Login":\\["1"\\]' in script.split("<<'GS_EOF_F2BF'\n")[1].split("GS_EOF_F2BF")[0]
     # Ubuntu 26.04 sperrt per AppArmor eigene Skripte in wg-quick: Weiterleitungen als eigener Dienst
     assert "PostUp =" not in script and "ExecStart=/etc/wireguard/gs-forward.sh up" in script
     assert "WantedBy=wg-quick@wg0.service" in script and "systemctl restart gs-forward" in script
@@ -350,7 +355,7 @@ def test_vps(root, env):
     assert "\n".join(rules[1:]) in script, "Weiterleitungs-Skript ohne Kommentare im Befehl"
     fwd_part = script.split("<<'GS_EOF_FORWARD'\n")[1].split("GS_EOF_FORWARD")[0]
     assert fwd_part.startswith("#!/bin/sh\n" + vps.MARK + "\n"), "zweiter Lauf erkennt die eigene Datei"
-    for part in ("GS_EOF_WG", "GS_EOF_CADDY"):
+    for part in ("GS_EOF_WG", "GS_EOF_CADDY", "GS_EOF_F2BF", "GS_EOF_F2BJ"):
         assert vps.MARK in script.split(f"<<'{part}'\n")[1].split(part)[0], part
     assert "  TCP  25565-25574  Minecraft" in script and "  UDP  51900        WireGuard" in script, script
     assert info["endpoint"] == "198.51.100.20:51900" and info["url"] == "https://198-51-100-20.sslip.io"
@@ -408,19 +413,36 @@ def test_vps(root, env):
     run(env, "vps-setup", "--", "198.51.100.21", "51820", "sslip", "", "1")
     assert os.path.exists(info_path)
 
-    # Anzeige im Dashboard (HTML aus dem Watcher)
-    def textarea(h):
-        return html.unescape(h.split("onclick=\"this.select()\"")[1].split(">", 1)[1].split("</textarea>")[0])
-    on = vps.status_html(info, "verbunden", True)
-    assert "<details style=" in on and textarea(on) == cmd and "Tunnel: verbunden" in on
-    assert "<details open style=" in vps.status_html(info, "noch keine Verbindung zum VPS", False)
-    assert "Noch nicht eingerichtet" in vps.status_html(None, "", False)
-    assert "von Hand" in vps.status_html(None, "verbunden", True, manual=True)
-    evil = vps.status_html(dict(info, endpoint="<script>", url="javascript:x\"><b>"), "<img>", False)
-    assert "<script>" not in evil and "<img>" not in evil and '"><b>' not in evil
+    # Anzeige im Dashboard: nur Text in der Statusdatei, das HTML steht in der Vorlage
+    on = vps.status_fields(info, "verbunden", True)
+    assert on["Command"] == cmd and on["Title"] == "Tunnel: verbunden" and on["Open"] == "", on
+    assert vps.status_fields(info, "noch keine Verbindung zum VPS", False)["Open"] == "1"
+    assert "Noch nicht eingerichtet" in vps.status_fields(None, "", False)["Title"]
+    assert "von Hand" in vps.status_fields(None, "verbunden", True, manual=True)["Text"]
+    assert vps.status_fields(dict(info, url="javascript:alert(1)"), "x", False)["Url"] == ""
+    assert "{{ .CurrentEntity.Command }}</textarea>" in vps.STATUS_TEMPLATE
+    import re
+    assert not re.search(r"{{\s*[a-zA-Z0-9_]+\s*}}", vps.STATUS_TEMPLATE), "OliveTin würde {{ end }} umschreiben"
     assert watcher.handshake_text(0, 1000) == ("noch keine Verbindung zum VPS", False)
     assert watcher.handshake_text(900, 1000) == ("verbunden", True)
     assert watcher.handshake_text(100, 1000)[0].startswith("unterbrochen seit")
+    # Heimnetz-Sperre auf Unraid: Skript für die iptables des Hosts
+    import gs
+    iso = gs.isolation_script("172.30.0.0/24", "172.30.0.2", "172.30.0.3")
+    subprocess.run(["sh", "-n"], input=iso, text=True, check=True)
+    assert "-I DOCKER-USER -s 172.30.0.0/24 -j GS-ISOLATE" in iso and "-I INPUT -s 172.30.0.0/24 -j GS-ISOLATE-IN" in iso
+    assert iso.index("-s 172.30.0.2 -j RETURN") < iso.index("-d 192.168.0.0/16 -j DROP"), "Gateway ausgenommen"
+    assert iso.index("-d 172.30.0.3 -j DROP") < iso.index("-d 172.30.0.0/24 -j RETURN"), "Dashboard gesperrt"
+    assert iso.index("--dport 53 -j RETURN") < iso.index("-d 10.0.0.0/8 -j DROP"), "DNS bleibt erlaubt"
+    assert iso.count("-D DOCKER-USER") == 1 and "while" in iso, "mehrfach ausführbar ohne doppelte Sprünge"
+    off = gs.isolation_script("172.30.0.0/24", "172.30.0.2", "172.30.0.3", on=False)
+    assert "-X GS-ISOLATE" in off and "-I DOCKER-USER" not in off and "AUS" in off
+    for bad in (("172.30.0.0/24; reboot", "172.30.0.2", "172.30.0.3"), ("172.30.0.0/24", "x", "172.30.0.3")):
+        try:
+            gs.isolation_script(*bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
     print("VPS-Verbindung: ok")
 
 

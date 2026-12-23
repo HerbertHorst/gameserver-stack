@@ -3,7 +3,6 @@
 Reine Funktionen ohne Zugriff auf den Projektordner. gs.py und watcher.py benutzen sie."""
 import base64
 import gzip
-import html
 import ipaddress
 import re
 import secrets
@@ -177,18 +176,60 @@ FORWARD_UNIT = "\n".join([
 ]) + "\n"
 
 
+CADDY_LOG = "/var/log/caddy/gameserver-stack.log"
+
+
 def caddyfile(domain, tunnel_ip):
     return "\n".join([
         MARK,
         f"{domain} {{",
+        "\t# Anfragen ans Dashboard sind klein. Große kosten auf Unraid nur Speicher.",
+        "\trequest_body {",
+        "\t\tmax_size 64KB",
+        "\t}",
         "\t# Diesen Endpunkt bietet das Dashboard ohne Anmeldung an, er kostet viel Rechenzeit.",
-        "\t@hash path */PasswordHash",
+        "\t# Caddy vergleicht Pfade dekodiert und ohne Groß-/Kleinschreibung, das deckt Varianten ab.",
+        "\t@hash path */PasswordHash */PasswordHash/*",
         "\trespond @hash 403",
+        "\t# Anmeldungen markieren, fail2ban zählt sie im Log (OliveTin antwortet auch bei falschem Passwort mit 200)",
+        "\t@login path */LocalUserLogin */LocalUserLogin/*",
+        "\theader @login X-Gs-Login 1",
+        "\theader Strict-Transport-Security max-age=31536000",
+        "\tlog {",
+        f"\t\toutput file {CADDY_LOG} {{",
+        "\t\t\troll_size 10MiB",
+        "\t\t\troll_keep 3",
+        "\t\t}",
+        "\t\tformat json",
+        "\t}",
         f"\treverse_proxy {tunnel_ip}:1337 {{",
         "\t\tflush_interval -1",
         "\t}",
         "}",
     ]) + "\n"
+
+
+# fail2ban: mehr als 10 Anmeldeversuche in 10 Minuten sperren die IP eine Stunde für das Dashboard.
+# Spielports bleiben offen. SSH schützt Ubuntu mit dem mitgelieferten sshd-Jail.
+FAIL2BAN_FILTER = "\n".join([
+    MARK,
+    "[Definition]",
+    'failregex = ^\\{.*"remote_ip":"<HOST>".*"X-Gs-Login":\\["1"\\]',
+    'datepattern = "ts":{EPOCH}',
+]) + "\n"
+
+FAIL2BAN_JAIL = "\n".join([
+    MARK,
+    "[gameserver-stack]",
+    "enabled = true",
+    "filter = gameserver-stack",
+    f"logpath = {CADDY_LOG}",
+    "backend = polling",
+    "port = http,https",
+    "maxretry = 10",
+    "findtime = 10m",
+    "bantime = 1h",
+]) + "\n"
 
 
 def firewall_rules(public_ports, port, domain):
@@ -237,7 +278,7 @@ main() {
     fi
   fi
   run "${apt[@]}" update || fail "apt-get update fehlgeschlagen"
-  run "${apt[@]}" install wireguard-tools iptables curl ${DOMAIN:+"caddy"} || fail "Installation fehlgeschlagen"
+  run "${apt[@]}" install wireguard-tools iptables nftables curl fail2ban ${DOMAIN:+"caddy"} || fail "Installation fehlgeschlagen"
 
   say "2/4 WireGuard und Weiterleitungen"
   run systemctl stop gs-forward
@@ -278,8 +319,14 @@ main() {
     bak /etc/caddy/Caddyfile
     cat >/etc/caddy/Caddyfile <<'GS_EOF_CADDY'
 @@CADDY@@GS_EOF_CADDY
+    install -d -o caddy -g caddy -m 750 /var/log/caddy
+    [ -e @@CADDYLOG@@ ] || install -o caddy -g caddy -m 640 /dev/null @@CADDYLOG@@
     run systemctl enable caddy
     run systemctl restart caddy || fail "Caddy startet nicht (journalctl -u caddy)"
+    cat >/etc/fail2ban/filter.d/gameserver-stack.conf <<'GS_EOF_F2BF'
+@@FBFILTER@@GS_EOF_F2BF
+    cat >/etc/fail2ban/jail.d/gameserver-stack.conf <<'GS_EOF_F2BJ'
+@@FBJAIL@@GS_EOF_F2BJ
     end=$((SECONDS + 120))
     while [ "${t:-0}" -gt 0 ] && [ "$SECONDS" -lt "$end" ]; do
       code=$(curl -so /dev/null -w '%{http_code}' -m 5 "https://$DOMAIN/")
@@ -289,7 +336,11 @@ main() {
   else
     echo "Übersprungen, das Dashboard bleibt im Heimnetz."
     if grep -qs gameserver-stack /etc/caddy/Caddyfile; then run systemctl disable --now caddy; fi
+    rm -f /etc/fail2ban/jail.d/gameserver-stack.conf
   fi
+  # Sperre nach zu vielen Anmeldeversuchen (Dashboard) und SSH-Passwortversuchen
+  run systemctl enable fail2ban
+  run systemctl restart fail2ban || echo "Hinweis: fail2ban startet nicht (journalctl -u fail2ban)"
 
   say "Ergebnis"
   if [ "${t:-0}" -gt 0 ]; then
@@ -334,9 +385,16 @@ def setup_script(*, forward_sh, wg_conf, port, domain, tunnel_ip, firewall):
     forward_sh = "".join(lines[:1] + [MARK + "\n"] + lines[1:])
     rep = {"@@PORT@@": str(port), "@@DOMAIN@@": domain,
            "@@FORWARD@@": forward_sh, "@@WGCONF@@": wg_conf, "@@UNIT@@": FORWARD_UNIT,
-           "@@CADDY@@": caddyfile(domain, tunnel_ip) if domain else "",
+           "@@CADDY@@": caddyfile(domain, tunnel_ip) if domain else "", "@@CADDYLOG@@": CADDY_LOG,
+           "@@FBFILTER@@": FAIL2BAN_FILTER, "@@FBJAIL@@": FAIL2BAN_JAIL,
            "@@FIREWALL@@": firewall.rstrip("\n") + "\n"}
-    return re.sub(r"@@[A-Z]+@@", lambda m: rep[m.group(0)], SETUP_TEMPLATE)
+    # Erklärende Kommentare (Skript und Caddyfile) kosten im Befehl Platz, er soll unter 5000 Zeichen bleiben.
+    # Kopfzeilen und die Markierungen bleiben.
+    tpl = SETUP_TEMPLATE.splitlines(keepends=True)
+    tpl = "".join(tpl[:1] + [MARK + "\n"] + [ln for ln in tpl[1:] if not re.match(r"\s*#", ln)])
+    rep["@@CADDY@@"] = "".join(ln for ln in rep["@@CADDY@@"].splitlines(keepends=True)
+                               if ln.startswith(MARK) or not re.match(r"\s*#", ln))
+    return re.sub(r"@@[A-Z]+@@", lambda m: rep[m.group(0)], tpl)
 
 
 def one_liner(script):
@@ -354,33 +412,46 @@ def unpack(command):
 
 
 # ------------------------------------------------------------------ Anzeige im Dashboard
-def status_html(info, tunnel_text, connected, manual=False):
-    """Inhalt der Karte VPS-Verbindung. info: Inhalt von generated/vps/command.json oder None,
-    manual: es gibt eine wg0.conf, die nicht über das Dashboard entstanden ist.
-    Die Kachel nimmt eine ganze Zeile ein (Klasse gs-wide, siehe THEME_CSS in gs.py)."""
-    e = html.escape
-    box = '<div style="max-width:60em;margin:0 auto">{}</div>'
+
+
+# Layout der Karte VPS-Verbindung. Seit OliveTin 3000.24.2 werden Werte aus Statusdateien (Entities)
+# in Anzeigen HTML-escaped, deshalb steht das HTML hier in der Vorlage und status_fields liefert nur Text.
+# "{{ end -}}" statt "{{ end }}": OliveTin liest {{ wort }} als altes Argument-Format und schreibt es um.
+STATUS_TEMPLATE = (
+    '<div style="max-width:60em;margin:0 auto"><strong>{{ .CurrentEntity.Title }}</strong><br/>'
+    '{{ .CurrentEntity.Text }}'
+    '{{ if .CurrentEntity.Url }}<a href="{{ .CurrentEntity.Url }}" target="_blank" rel="noopener">'
+    '{{ .CurrentEntity.Url }}</a>{{ end -}}'
+    '{{ if .CurrentEntity.Command }}<details {{ if .CurrentEntity.Open }}open {{ end -}}style="margin-top:.5em">'
+    '<summary>Befehl für den VPS (Stand {{ .CurrentEntity.Since }})</summary>'
+    '<small>Ins Feld klicken markiert alles. Kopieren, per SSH als root auf dem VPS einfügen, Enter. '
+    'Der Befehl enthält einen privaten Schlüssel, nicht weitergeben.</small><br/>'
+    '<textarea readonly rows="6" spellcheck="false" onclick="this.select()" '
+    'style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;word-break:break-all">'
+    '{{ .CurrentEntity.Command }}</textarea>'
+    '<small>Firewall beim VPS-Anbieter, eingehend: {{ .CurrentEntity.Firewall }}</small></details>{{ end -}}</div>'
+)
+
+
+def status_fields(info, tunnel_text, connected, manual=False):
+    """Werte für die Karte VPS-Verbindung, nur Text (OliveTin escaped sie). info: Inhalt von
+    generated/vps/command.json oder None, manual: es gibt eine wg0.conf, die nicht über das Dashboard
+    entstanden ist. Die Kachel nimmt eine ganze Zeile ein (Klasse gs-wide, siehe THEME_CSS in gs.py)."""
     if not info and manual:
-        return box.format(
-            f"<strong>Tunnel: {e(tunnel_text)}</strong><br/>Die Verbindung wurde von Hand eingerichtet "
-            "(z.B. mit Version 1). <em>VPS verbinden</em> mit Haken bei <em>Neue Schlüssel erzeugen</em> "
-            "ersetzt sie durch eine, die ein einziger Befehl auf dem VPS einrichtet.")
+        return {"Title": f"Tunnel: {tunnel_text}",
+                "Text": "Die Verbindung wurde von Hand eingerichtet (z.B. mit Version 1). „VPS verbinden“ mit Haken "
+                        "bei „Neue Schlüssel erzeugen“ ersetzt sie durch eine, die ein einziger Befehl auf dem VPS "
+                        "einrichtet."}
     if not info:
-        return box.format(
-            "<strong>Noch nicht eingerichtet.</strong><br/>Auf <em>VPS verbinden</em> klicken und die "
-            "IP-Adresse deines VPS eintragen. Danach steht hier der Befehl für den VPS.")
-    url = info.get("url") or ""
-    link = f'<a href="{e(url)}" target="_blank" rel="noopener">{e(url)}</a>' if url else "aus (nur im Heimnetz)"
-    rules = ", ".join(f"{p} {ports}" for p, ports, _ in info.get("firewall") or [])
-    return box.format("".join([
-        f"<strong>Tunnel: {e(tunnel_text)}</strong><br/>",
-        f"VPS {e(info.get('endpoint', '-'))} · Dashboard im Internet: {link}",
-        f"<details{'' if connected else ' open'} style=\"margin-top:.5em\">",
-        f"<summary>Befehl für den VPS (Stand {e(info.get('since', '-'))})</summary>",
-        "<small>Ins Feld klicken markiert alles. Kopieren, per SSH als root auf dem VPS einfügen, Enter. ",
-        "Der Befehl enthält einen privaten Schlüssel, nicht weitergeben.</small><br/>",
-        '<textarea readonly rows="6" spellcheck="false" onclick="this.select()" '
-        'style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;word-break:break-all">',
-        e(info.get("command", "")), "</textarea>",
-        f"<small>Firewall beim VPS-Anbieter, eingehend: {e(rules)}</small></details>",
-    ]))
+        return {"Title": "Noch nicht eingerichtet.",
+                "Text": "Auf „VPS verbinden“ klicken und die IP-Adresse deines VPS eintragen. "
+                        "Danach steht hier der Befehl für den VPS."}
+    url = str(info.get("url") or "")
+    url = url if url.startswith("https://") else ""
+    return {"Title": f"Tunnel: {tunnel_text}",
+            "Text": f"VPS {info.get('endpoint', '-')} · Dashboard im Internet: " + ("" if url else "aus (nur im Heimnetz)"),
+            "Url": url,
+            "Command": str(info.get("command", "")),
+            "Since": str(info.get("since", "-")),
+            "Open": "" if connected else "1",
+            "Firewall": ", ".join(f"{p} {ports}" for p, ports, _ in info.get("firewall") or [])}
