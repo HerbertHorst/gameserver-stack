@@ -24,6 +24,7 @@ import contextlib
 import copy
 import fcntl
 import hashlib
+import html
 import ipaddress
 import itertools
 import json
@@ -729,7 +730,8 @@ def settings_action_args(settings, stack_env, cfg, extra_suggestions=None):
     for st in settings:
         an = "s_" + st["key"].lower()
         if st.get("description"):
-            st = dict(st, description=render_info(st["description"], stack_env, cfg))
+            # OliveTin zeigt Beschreibungen als HTML, eingesetzte Werte aus der .env deshalb entschärfen
+            st = dict(st, description=html.escape(render_info(st["description"], stack_env, cfg), quote=False))
         have = {str(c["value"] if isinstance(c, dict) else c) for c in st.get("suggestions") or []}
         more = [v for v in (extra_suggestions or {}).get(st["key"], [])
                 if st.get("type") == "text" and re.fullmatch(st["pattern"], v) and v not in have]
@@ -848,15 +850,19 @@ def gen_dashboard(cfg, games, users):
             if ws:
                 wargs, wpairs = [], []
                 for e in ws:
+                    # OliveTin zeigt Beschreibungen als HTML: Link zur Seite im Workshop, um vorher reinzusehen.
+                    # Die ID besteht nur aus Ziffern (WORKSHOP_ID_RE).
                     wargs.append({"name": f"w_{e['id']}", "title": workshop_label(e), "type": "checkbox",
-                                  "default": "1" if e["active"] else "0"})
+                                  "default": "1" if e["active"] else "0",
+                                  "description": f'<a href="{WORKSHOP_URL}{e["id"]}" target="_blank" '
+                                                 f'rel="noopener noreferrer">Im Steam Workshop ansehen</a>'})
                     wpairs.append(f"{e['id']}={{{{ w_{e['id']} }}}}")
                 wargs.append({"name": "entfernen", "title": "Sammlung entfernen",
                               "choices": [{"value": "-", "title": "keine"}] +
                                          [{"value": e["id"], "title": workshop_label(e)} for e in ws],
                               "default": "-"})
-                wargs[0]["description"] = ("Angehakt = aktiv: Der Server lädt sie beim Start, Spieler laden sie beim "
-                                           "Beitreten. Läuft der Server, startet er dafür neu.")
+                wargs[0]["description"] += (" · Angehakt = aktiv: Der Server lädt sie beim Start, Spieler laden sie "
+                                            "beim Beitreten. Läuft der Server, startet er dafür neu.")
                 lead_items.append(action(f"Workshop-Sammlungen · {t}", "🧩", "admins",
                                          [game_sh, "workshop", n, "set", *wpairs, "entfernen={{ entfernen }}"], 900, wargs))
         if g.get("accept"):
@@ -2142,6 +2148,9 @@ def clean_title(v, limit=50):
     return t[:limit].strip() or "ohne Namen"
 
 
+WORKSHOP_URL = "https://steamcommunity.com/sharedfiles/filedetails/?id="
+
+
 def workshop_label(e):
     n = len(e["items"])
     what = "Addon" if e["kind"] == "addon" else f"Sammlung, {n} {'Addon' if n == 1 else 'Addons'}"
@@ -2361,7 +2370,7 @@ def cmd_workshop(args):
             if not entries:
                 print("Noch keine Workshop-Sammlungen.")
             for e in entries:
-                print(f"  {'an ' if e['active'] else 'aus'}  {e['id']}  {workshop_label(e)}")
+                print(f"  {'an ' if e['active'] else 'aus'}  {e['id']}  {workshop_label(e)}  {WORKSHOP_URL}{e['id']}")
             return
         by_id = {e["id"]: e for e in entries}
         msgs = []

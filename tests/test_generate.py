@@ -696,6 +696,12 @@ def test_workshop(root, env):
     assert boxes["w_100"]["type"] == "checkbox" and boxes["w_100"]["default"] == "1", boxes["w_100"]
     assert "Sammlung, 3 Addons" in boxes["w_100"]["title"] and "<" not in boxes["w_100"]["title"]
     assert "100={{ w_100 }}" in lst["exec"] and lst["exec"][-1] == "entfernen={{ entfernen }}", lst["exec"]
+    # Jede Sammlung mit Link zum Reinsehen (Beschreibungen sind in OliveTin HTML)
+    for wid in ("100", "200", "300"):
+        d = boxes[f"w_{wid}"]["description"]
+        assert f'<a href="https://steamcommunity.com/sharedfiles/filedetails/?id={wid}" target="_blank"' in d, d
+    assert "Angehakt = aktiv" in boxes["w_100"]["description"] and "Angehakt" not in boxes["w_200"]["description"]
+    assert "filedetails/?id=100" in run(env, "workshop", "gmod2", "list").stdout
     assert [c["value"] for c in boxes["entfernen"]["choices"]] == ["-", "100", "200", "300"]
     form = {a["name"]: a for a in acts["Alle Einstellungen · Garry's Mod"]["arguments"]}
     assert form["s_map"]["type"] == "regex:[A-Za-z0-9_.-]{1,64}", form["s_map"]
