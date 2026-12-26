@@ -8,6 +8,7 @@ Zeigt außerdem den Zustand des WireGuard-Tunnels in der Karte VPS-Verbindung (e
 import contextlib
 import json
 import os
+import re
 import socket
 import struct
 import sys
@@ -71,6 +72,18 @@ def decide(state, now, running, started_at, answer, limit_s):
     if rest <= 0:
         return "Wird gestoppt (keine Spieler)", True
     return text or f"Läuft, leer (Stopp in ca. {int(rest / 60) + 1} min)", False
+
+
+MAP_FAILED_RE = re.compile(r"map load failed: ([A-Za-z0-9_.-]{1,64}) not found or invalid")
+
+
+def log_problem(text):
+    """Bekannte Startfehler aus dem Log eines Spielservers, als Text für das Dashboard, sonst None.
+    Source-Spiele (Garry's Mod) laufen ohne Map weiter und beantworten dann keine Abfragen."""
+    found = MAP_FAILED_RE.findall(text or "")
+    if found:
+        return f"Läuft ohne Map: {found[-1]} fehlt auf dem Server (aktive Workshop-Sammlung?)"
+    return None
 
 
 def load_cfg(last):
@@ -261,6 +274,10 @@ def handle(client, game, state, now):
                 data["Map"] = map_name
         limit = int(game.get("idle_minutes", 15)) * 60
         text, stop = decide(state, now, True, cont.attrs["State"].get("StartedAt"), players, limit)
+        if players is None:
+            # Keine Antwort: steht der Grund im Log des Servers?
+            with contextlib.suppress(Exception):
+                text = log_problem(cont.logs(tail=300).decode(errors="replace")) or text
         data["StateText"] = text
         if stop:
             log(f"{name}: {limit // 60} min ohne Spieler, stoppe Container")
