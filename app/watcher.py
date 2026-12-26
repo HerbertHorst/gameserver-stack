@@ -19,7 +19,7 @@ from datetime import datetime
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gscommon import read_env, safe_text, write_file  # noqa: E402
+from gscommon import clean_map_report, load_map_report, merge_map_report, read_env, safe_text, write_file  # noqa: E402
 import vps  # noqa: E402
 
 ROOT = os.path.normpath(os.environ["STACK_ROOT"])
@@ -45,6 +45,7 @@ class GameState:
         self.started_at = None     # erkennt Neustarts des Containers
         self.stopping = False
         self.last_written = None   # (Inhalt ohne Zeitstempel, Zeit)
+        self.maps_seen = None      # zuletzt verarbeitete Map-Meldung des Servers (Rohtext)
 
 
 def decide(state, now, running, started_at, answer, limit_s):
@@ -84,6 +85,56 @@ def log_problem(text):
     if found:
         return f"Läuft ohne Map: {found[-1]} fehlt auf dem Server (aktive Workshop-Sammlung?)"
     return None
+
+
+def read_container_file(cont, path, limit=2 * 1024 * 1024):
+    """Inhalt einer normalen Datei aus einem Container (auch einem gestoppten) oder None."""
+    import io
+    import tarfile
+    import docker
+    try:
+        stream, stat = cont.get_archive(path)
+    except (docker.errors.NotFound, docker.errors.APIError):
+        return None
+    if int(stat.get("size") or 0) > limit:
+        return None
+    buf = bytearray()
+    for chunk in stream:
+        buf += chunk
+        if len(buf) > limit + 65536:
+            return None
+    try:
+        with tarfile.open(fileobj=io.BytesIO(bytes(buf))) as tar:
+            member = next((m for m in tar.getmembers() if m.isfile()), None)   # keine Links
+            return tar.extractfile(member).read(limit).decode("utf-8", "replace") if member else None
+    except (tarfile.TarError, OSError):
+        return None
+
+
+def update_maps(name, text, state):
+    """Map-Meldung des Servers prüfen und als stacks/<name>/maps.json ablegen. True, wenn sich etwas
+    geändert hat (dann braucht das Dashboard neue Vorschläge)."""
+    if text is None or text == state.maps_seen:
+        return False
+    state.maps_seen = text
+    report = clean_map_report(text)
+    if report is None or not report["all"]:
+        return False
+    path = os.path.join(ROOT, "stacks", name, "maps.json")
+    old = load_map_report(path)
+    new = merge_map_report(old, report)
+    if new == old:
+        return False
+    write_file(path, json.dumps(new, ensure_ascii=False) + "\n", 0o644)
+    return True
+
+
+def refresh_dashboard():
+    import subprocess
+    gs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gs.py")
+    r = subprocess.run([sys.executable, gs, "generate"], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        log(f"Dashboard nicht neu erzeugt: {(r.stderr or r.stdout).strip()[-200:]}")
 
 
 def load_cfg(last):
@@ -274,6 +325,9 @@ def handle(client, game, state, now):
                 data["Map"] = map_name
         limit = int(game.get("idle_minutes", 15)) * 60
         text, stop = decide(state, now, True, cont.attrs["State"].get("StartedAt"), players, limit)
+        if game.get("maps_report") and update_maps(name, read_container_file(cont, game["maps_report"]), state):
+            log(f"{name}: Der Server hat seine Maps gemeldet, das Dashboard übernimmt sie")
+            refresh_dashboard()
         if players is None:
             # Keine Antwort: steht der Grund im Log des Servers?
             with contextlib.suppress(Exception):

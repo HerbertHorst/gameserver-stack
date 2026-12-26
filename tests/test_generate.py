@@ -678,7 +678,8 @@ def test_workshop(root, env):
     gf = os.path.join(sdir, "gs-files")
     assert "Noch keine" in ws("list")
     out = ws("add", "https://steamcommunity.com/sharedfiles/filedetails/?id=100&searchtext=")
-    assert "hinzugefügt und aktiv" in out and "ttt_67thway_v14, ttt_minecraft_b5" in out, out
+    assert "hinzugefügt und aktiv" in out and "Welche Maps darin stecken" in out, out
+    assert "ttt_67thway_v14" not in out, "Maps aus Titeln zu raten führt zu Maps, die es nicht gibt"
     data = json.loads(read(sdir, "workshop.json"))["entries"]
     assert data[0]["items"] == ["101", "102", "104"], "verschachtelt, ohne Doppelte, Gesperrtes und Fremdes"
     assert "<" not in data[0]["title"] and "$" not in data[0]["title"], data[0]["title"]
@@ -716,7 +717,99 @@ def test_workshop(root, env):
     assert [c["value"] for c in boxes["entfernen"]["choices"]] == ["-", "100", "200", "300"]
     form = {a["name"]: a for a in acts["Alle Einstellungen · Garry's Mod"]["arguments"]}
     assert form["s_map"]["type"] == "regex:[A-Za-z0-9_.-]{1,64}", form["s_map"]
-    assert {"gm_construct", "ttt_67thway_v14"} <= set(form["s_map"]["suggestions"]), form["s_map"]
+    # Solange der Server seine Maps nicht gemeldet hat: nur die beiden, die zum Spiel gehören
+    assert sorted(form["s_map"]["suggestions"]) == ["gm_construct", "gm_flatgrass"], form["s_map"]
+    assert "noch nicht gemeldet" in form["s_map"]["description"] and "ttt_" not in form["s_map"]["description"]
+    assert read(gf, "gameserver_stack_maps.lua").count("gameserver_stack_maps.json") >= 1
+    wj = {x["name"]: x for x in json.loads(read(root, "generated", "watcher.json"))["games"]}
+    assert wj["gmod2"]["maps_report"].endswith("/garrysmod/data/gameserver_stack_maps.json") and "maps_report" not in wj["ark"]
+
+    # Der Server meldet seine Maps (fremder Text: Unsinn und HTML fliegen raus)
+    import importlib
+    import watcher
+    importlib.reload(watcher)
+    st = watcher.GameState()
+    report = {"all": ["gm_construct", "gm_flatgrass", "eigene_map", "ttt_a", "ttt_b", "gm_sand", "lose_map",
+                      "<img src=x onerror=alert(1)>", 7],
+              "workshop": ["ttt_a", "ttt_b", "gm_sand", "lose_map"],
+              "addons": {"101": ["ttt_a", 'x" onclick="alert(1)'], "104": ["ttt_b"], "201": ["gm_sand"],
+                         "abc": ["boese"], "999": "kein-array"},
+              "mounted": ["101", "102", 104, "201", "300", "x<y"]}
+    assert watcher.update_maps("gmod2", "kein json", st) is False and watcher.update_maps("gmod2", None, st) is False
+    assert watcher.update_maps("gmod2", json.dumps(report), st) is True
+    assert watcher.update_maps("gmod2", json.dumps(report), st) is False, "gleiche Meldung: nichts zu tun"
+    stored = json.loads(read(sdir, "maps.json"))
+    assert set(stored["addons"]) == {"101", "104", "201"} and stored["addons"]["101"] == ["ttt_a"], stored
+    assert "<" not in read(sdir, "maps.json") and stored["mounted"] == ["101", "102", "104", "201", "300"], stored
+
+    def map_field():
+        run(env, "generate")
+        acts_now = {a["title"]: a for a in load(root, "dash", "config.yaml")["actions"]}
+        f = {a["name"]: a for a in acts_now["Alle Einstellungen · Garry's Mod"]["arguments"]}["s_map"]
+        return sorted(f["suggestions"]), f["description"]
+    sug, desc = map_field()
+    assert sug == ["eigene_map", "gm_construct", "gm_flatgrass", "gm_sand", "lose_map", "ttt_a", "ttt_b"], sug
+    assert 'data-m="ttt_a"' in desc and 'data-m="gm_sand"' in desc and "onerror" not in desc and "boese" not in desc
+    assert "getElementsByName('s_map')" in desc and "noch nicht gemeldet" not in desc
+    assert desc.index("Zum Spiel") < desc.index("Unsere TTT-Sammlung") and "opacity" not in desc
+    # Wer nur mitspielt, bekommt dieselbe Liste
+    mit = {a["title"]: a for a in load(root, "dash", "config.yaml")["actions"]}["Einstellungen · Garry's Mod"]
+    assert sorted(mit["arguments"][0]["suggestions"]) == sug
+
+    # Sammlung aus: ihre Maps werden nicht mehr vorgeschlagen und stehen ausgegraut unter den aktiven
+    ws("off", "200")
+    sug, desc = map_field()
+    assert "gm_sand" not in sug and "ttt_a" in sug and "lose_map" in sug, sug
+    grey = desc.index('<div style="opacity:.45">')
+    assert desc.index('data-m="ttt_b"') < grey < desc.index("gm_sand") and "(Sammlung aus)" in desc, desc
+    assert 'data-m="gm_sand"' not in desc, "ausgegraute Maps lassen sich nicht antippen"
+    # Beim nächsten Start meldet der Server die Maps der ausgeschalteten Sammlung nicht mehr: sie bleiben gemerkt
+    later = dict(report, all=[m for m in report["all"] if m != "gm_sand"],
+                 addons={"101": ["ttt_a"], "104": ["ttt_b"]}, mounted=["101", "102", "104", "300"])
+    assert watcher.update_maps("gmod2", json.dumps(later), st) is True
+    sug, desc = map_field()
+    assert "gm_sand" not in sug and desc.index("(Sammlung aus)") < desc.index("gm_sand"), desc
+    # Alle Sammlungen aus: Workshop-Maps ohne Zuordnung gibt es dann auch nicht mehr
+    ws("off", "100")
+    ws("off", "300")
+    sug, desc = map_field()
+    assert sug == ["eigene_map", "gm_construct", "gm_flatgrass"], sug
+    for wid in ("100", "200", "300"):
+        ws("on", wid)
+    # Speichern einer Map, die der Server nicht hat: es geht, aber mit deutlichem Hinweis
+    out = run(env, "set-setting", "--", "gmod2", "MAP", "ttt_gibtsnicht").stdout
+    assert "laut seiner letzten Meldung nicht" in out, out
+    out = run(env, "set-settings", "gmod2", "spieler", "MAP=ttt_a").stdout
+    assert "Map: ttt_a" in out and "Hinweis" not in out, out
+    run(env, "set-setting", "--", "gmod2", "MAP", "gm_flatgrass")
+    # Eine aktive Sammlung, mit der der Server noch nie lief
+    data = json.loads(read(sdir, "workshop.json"))
+    assert gs.map_groups("gmod2", [dict(data["entries"][0], items=["555"], title="Neu")], [])[1][-1] == ("Neu", "offen", [])
+
+    # Datei aus dem Container lesen: nur normale Dateien, keine Links
+    import tarfile
+
+    def archive(members):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for info, payload in members:
+                tar.addfile(info, io.BytesIO(payload) if payload is not None else None)
+        return buf.getvalue()
+
+    class FakeContainer:
+        def __init__(self, blob, size):
+            self.blob, self.size = blob, size
+
+        def get_archive(self, path):
+            return iter([self.blob[:100], self.blob[100:]]), {"size": self.size}
+    info = tarfile.TarInfo("gameserver_stack_maps.json")
+    info.size = 5
+    assert watcher.read_container_file(FakeContainer(archive([(info, b"hallo")]), 5), "/x") == "hallo"
+    link = tarfile.TarInfo("gameserver_stack_maps.json")
+    link.type, link.linkname = tarfile.SYMTYPE, "/etc/shadow"
+    assert watcher.read_container_file(FakeContainer(archive([(link, None)]), 0), "/x") is None
+    assert watcher.read_container_file(FakeContainer(b"kein tar", 8), "/x") is None
+    assert watcher.read_container_file(FakeContainer(archive([(info, b"hallo")]), 10 ** 9), "/x") is None
     assert form["s_gamemode"]["suggestions"]["terrortown"] == "Trouble in Terrorist Town (TTT)"
     assert form["s_ttt_traitor_pct"]["default"] == "0.25" and form["s_ttt_karma"]["type"] == "checkbox"
     assert "Workshop" in run(env, "info", "gmod2", "leitung").stdout
