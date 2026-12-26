@@ -561,7 +561,7 @@ def test_watcher_logic():
     log = ("CModelLoader::Map_IsValid:  No such map 'maps/ttt_minecraft_b5.bsp'\n"
            "map load failed: ttt_minecraft_b5 not found or invalid\n")
     msg = watcher.log_problem(log)
-    assert msg and "ttt_minecraft_b5 fehlt" in msg and watcher.safe_text(msg, 120) == msg, msg
+    assert msg == "Läuft ohne Map: ttt_minecraft_b5 fehlt auf dem Server (aktive Workshop-Sammlung?)", msg
     assert watcher.log_problem("Connection to Steam servers successful.") is None and watcher.log_problem("") is None
     assert watcher.log_problem("map load failed: <b>x</b> not found or invalid") is None
     print("Watcher-Logik: ok")
