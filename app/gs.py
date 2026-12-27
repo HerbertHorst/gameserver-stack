@@ -42,7 +42,7 @@ import time
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gscommon import load_map_report, parse_env_lines, read_env, write_file  # noqa: E402
+from gscommon import MAP_FILE_RE, load_map_report, parse_env_lines, read_env, write_file  # noqa: E402
 import vps  # noqa: E402
 
 ROOT = os.path.normpath(os.environ["STACK_ROOT"]) if os.environ.get("STACK_ROOT") else ""
@@ -72,6 +72,35 @@ THEME_CSS = """/* gameserver-stack, generiert */
 fieldset.gs-wide { display: flex !important; flex-wrap: wrap !important; justify-content: center !important; }
 fieldset.gs-wide > * { flex: 0 0 180px !important; }
 fieldset.gs-wide > .display.gs-wide { flex: 1 1 100% !important; text-align: left !important; }
+.choice-combobox-list li.gs-aus { opacity: .45 !important; cursor: not-allowed !important; background: none !important; }
+"""
+# OliveTin kennt keine gesperrten Einträge in Auswahllisten. Dieses Skript graut im Map-Feld die Maps
+# ausgeschalteter Sammlungen aus (erkennbar an MAP_OFF_MARK) und nimmt sie von Klick und Enter aus.
+# Ohne das Skript bliebe es bei normalen Einträgen, das Speichern lehnt gs.py in jedem Fall ab.
+MAP_OFF_MARK = " · Sammlung aus: "
+CUSTOM_JS = """// gameserver-stack, generiert
+(function () {
+  var liste = '#arg-listbox-s_map', marke = '""" + MAP_OFF_MARK + """';
+  function aus(li) { return !!li && li.textContent.indexOf(marke) >= 0; }
+  function markieren() {
+    document.querySelectorAll(liste + ' li').forEach(function (li) {
+      var a = aus(li);
+      if (li.classList.contains('gs-aus') !== a) li.classList.toggle('gs-aus', a);
+      if ((li.getAttribute('aria-disabled') === 'true') !== a) li.setAttribute('aria-disabled', String(a));
+    });
+  }
+  new MutationObserver(markieren).observe(document.documentElement,
+    { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+  document.addEventListener('mousedown', function (e) {
+    var li = e.target.closest && e.target.closest(liste + ' li');
+    if (aus(li)) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.id === 'arg-field-s_map' && aus(document.querySelector(liste + ' li.highlighted'))) {
+      e.preventDefault(); e.stopPropagation();
+    }
+  }, true);
+})();
 """
 RESTART_FLAG = os.path.join(DASH_DIR, ".gs-restart")
 
@@ -722,28 +751,27 @@ def setting_argument(s, current, name="wert"):
     return arg
 
 
-def settings_action_args(settings, stack_env, cfg, extra_suggestions=None, extra_html=None, only=()):
+def settings_action_args(settings, stack_env, cfg, extra_suggestions=None, replace=None):
     """Ein Formular für mehrere Einstellungen: Argumente s_<key> und die passenden KEY=... für game.sh.
     Platzhalter wie {SERVERFILES_DIR} in den Erklärtexten werden mit den Werten des Spiels gefüllt.
-    extra_suggestions: {KEY: [Wert, ...]}, z.B. Maps des Servers. only: bei diesen Schlüsseln ersetzen sie die
-    Vorschläge der Vorlage, statt sie zu ergänzen. extra_html: {KEY: HTML}, wird an den Erklärtext gehängt."""
+    extra_suggestions: {KEY: [Wert, ...]}, ergänzt die Vorschläge der Vorlage. replace: {KEY: fertiges Argument},
+    ersetzt das Feld der Vorlage, z.B. durch die Liste der Maps, die der Server hat."""
     args, pairs = [], []
     for st in settings:
         an = "s_" + st["key"].lower()
+        if st["key"] in (replace or {}):
+            args.append(dict(replace[st["key"]], name=an, title=st["title"]))
+            pairs.append(f"{st['key']}={{{{ {an} }}}}")
+            continue
         if st.get("description"):
             # OliveTin zeigt Beschreibungen als HTML, eingesetzte Werte aus der .env deshalb entschärfen
             st = dict(st, description=html.escape(render_info(st["description"], stack_env, cfg), quote=False))
-        if st["key"] in only:
-            st = dict(st, suggestions=[])
         have = {str(c["value"] if isinstance(c, dict) else c) for c in st.get("suggestions") or []}
         more = [v for v in (extra_suggestions or {}).get(st["key"], [])
                 if st.get("type") == "text" and re.fullmatch(st["pattern"], v) and v not in have]
         if more:
             st = dict(st, suggestions=list(st.get("suggestions") or []) + more)
-        arg = setting_argument(st, stack_env.get(st["key"]), an)
-        if (extra_html or {}).get(st["key"]):
-            arg["description"] = (arg.get("description", "") + " " + extra_html[st["key"]]).strip()
-        args.append(arg)
+        args.append(setting_argument(st, stack_env.get(st["key"]), an))
         pairs.append(f"{st['key']}={{{{ {an} }}}}")
     return args, pairs
 
@@ -762,6 +790,7 @@ def gen_dashboard(cfg, games, users):
         "listenAddressSingleHTTPFrontend": "0.0.0.0:1337",
         "pageTitle": title,
         "themeName": THEME,
+        "enableCustomJs": True,
         "showNewVersions": False,
         "checkForUpdates": False,
         "authRequireGuestsToLogin": True,
@@ -824,26 +853,20 @@ def gen_dashboard(cfg, games, users):
         # zwei Einstellungs-Knöpfe sehen.
         plain = [u for u in players if u not in leaders and u not in hidden]
         ws = load_workshop(n) if g.get("workshop") == "garrysmod" else []
-        extra, extra_html, only = {}, {}, set()
+        extra, replace = {}, {}
         if g.get("workshop") == "garrysmod":
-            # Nur Maps vorschlagen, die der Server wirklich hat (er meldet sie bei jedem Start)
-            fallback = [str(c["value"] if isinstance(c, dict) else c) for st in settings if st["key"] == "MAP"
-                        for c in st.get("suggestions") or []]
-            active, groups, reported = map_groups(n, ws, fallback)
-            extra["MAP"] = active
-            extra_html["MAP"] = map_picker_html("s_map", groups, reported)
-            only.add("MAP")
+            replace["MAP"] = map_argument(n, ws, stack_env.get("MAP", ""))
         for st in settings:
             if st.get("version_of") == "minecraft":
                 extra[st["key"]] = minecraft_versions()
         if mine and plain:
             mit = acl_name("mit", g)
             ot["accessControlLists"].append({"name": mit, "matchUsernames": plain, "permissions": perms})
-            fargs, pairs = settings_action_args(mine, stack_env, cfg, extra, extra_html, only)
+            fargs, pairs = settings_action_args(mine, stack_env, cfg, extra, replace)
             items.append(action(f"Einstellungen · {t}", "⚙️", mit,
                                 [game_sh, "settings", n, "spieler", *pairs], 600, fargs))
         if settings:
-            fargs, pairs = settings_action_args(settings, stack_env, cfg, extra, extra_html, only)
+            fargs, pairs = settings_action_args(settings, stack_env, cfg, extra, replace)
             lead_items.append(action(f"Alle Einstellungen · {t}", "⚙️", leit,
                                      [game_sh, "settings", n, "leitung", *pairs], 600, fargs))
         if g.get("whitelist") == "minecraft":
@@ -1081,6 +1104,7 @@ def generate():
         log("Das Weiterleitungs-Skript für den VPS hat sich geändert. Neu auf den VPS kopieren "
             "(gs vps-rules) und dort '/etc/wireguard/gs-forward.sh up' ausführen.")
     write_file(os.path.join(DASH_DIR, "custom-webui", "themes", THEME, "theme.css"), THEME_CSS)
+    write_file(os.path.join(DASH_DIR, "custom-webui", "custom.js"), CUSTOM_JS)
     cfg_path = os.path.join(DASH_DIR, "config.yaml")
     old_cfg, new_cfg = read_text(cfg_path), gen_dashboard(cfg, games, users)
     write_file(cfg_path, new_cfg, 0o600)
@@ -2184,6 +2208,7 @@ WORKSHOP_URL = "https://steamcommunity.com/sharedfiles/filedetails/?id="
 # und je geladenem Addon. Der Watcher holt die Datei aus dem Container (stacks/<name>/maps.json).
 GMOD_MAPS_REPORT = "/serverdata/serverfiles/garrysmod/data/gameserver_stack_maps.json"
 GMOD_BASE_MAPS = ("gm_construct", "gm_flatgrass")
+MAP_KEEP = "-"  # Auswahl "Bitte eine Map wählen": die Einstellung bleibt, wie sie ist
 GMOD_MAPS_LUA = """-- """ + GS_FILES_HEADER + """
 -- Schreibt nach garrysmod/data/gameserver_stack_maps.json, welche Maps der Server wirklich hat.
 local function maps_in(path)
@@ -2213,14 +2238,14 @@ end)
 """
 
 
-def map_groups(name, entries, fallback):
-    """(Vorschläge, Gruppen, gemeldet): welche Maps der Server hat, nach Herkunft.
-    Vorschläge: nur Maps, die es beim nächsten Start gibt. Gruppen: [(Titel, Zustand, Maps)] mit Zustand
+def map_groups(name, entries):
+    """(wählbar, Gruppen, gemeldet): welche Maps der Server hat, nach Herkunft.
+    Wählbar: nur Maps, die es beim nächsten Start gibt. Gruppen: [(Titel, Zustand, Maps)] mit Zustand
     spiel, an, aus oder offen (der Server ist mit dieser Sammlung noch nie gestartet). Ohne Meldung des
     Servers gelten nur die Maps, die zum Spiel gehören."""
     report = load_map_report(os.path.join(STACKS, name, "maps.json"))
     if report is None or not report["all"]:
-        base = sorted(m for m in fallback if m in GMOD_BASE_MAPS) or sorted(GMOD_BASE_MAPS)
+        base = sorted(GMOD_BASE_MAPS)
         return base, [("Zum Spiel", "spiel", base)] + [
             (e["title"], "offen" if e["active"] else "aus", []) for e in entries], False
     by_addon, seen = report["addons"], set(report["mounted"]) | set(report["addons"])
@@ -2245,47 +2270,54 @@ def map_groups(name, entries, fallback):
     return sorted(active), groups, True
 
 
-def map_hint(g, value):
-    """Hinweis nach dem Speichern, wenn der Server die gewählte Map laut seiner letzten Meldung nicht hat."""
+def map_problem(g, value):
+    """Warum der Server diese Map nicht laden kann, oder None. Nur Garry's Mod: dort meldet er seine Maps."""
     if g.get("workshop") != "garrysmod":
         return None
-    active, _, reported = map_groups(g["name"], load_workshop(g["name"]), [])
+    active, groups, reported = map_groups(g["name"], load_workshop(g["name"]))
     if value in active:
         return None
-    if reported:
-        return (f"Hinweis: Der Server hat die Map {value} laut seiner letzten Meldung nicht. Ohne sie läuft er ohne "
-                f"Map und niemand kann beitreten. Die Maps zum Antippen stehen im Map-Feld.")
-    return (f"Hinweis: Zum Spiel gehören nur gm_construct und gm_flatgrass. {value} braucht eine aktive "
-            f"Workshop-Sammlung, die diese Map enthält.")
+    off = next((title for title, state, maps in groups if state == "aus" and value in maps), None)
+    if off:
+        return (f"Die Map {value} gehört zur ausgeschalteten Sammlung {off}. Ein Admin kann sie unter "
+                f"Workshop-Sammlungen einschalten.")
+    text = f"Die Map {value} gibt es auf dem Server nicht."
+    if not reported or any(state == "offen" for _, state, _ in groups):
+        text += (" Maps aus dem Workshop sind wählbar, sobald der Server einmal mit ihrer Sammlung gestartet ist, "
+                 "z.B. auf gm_flatgrass.")
+    return text
 
 
-def map_picker_html(arg_name, groups, reported):
-    """Liste zum Antippen unter dem Map-Feld (OliveTin zeigt Beschreibungen als HTML). Map-Namen und
-    Titel sind auf harmlose Zeichen begrenzt (MAP_FILE_RE, clean_title)."""
-    js = (f"var t=event.target,i=document.getElementsByName('{arg_name}')[0];"
-          "if(t.dataset.m&&i){i.value=t.dataset.m;i.dispatchEvent(new Event('input',{bubbles:true}));"
-          "i.dispatchEvent(new Event('change',{bubbles:true}))}")
-    out = [f'<div onclick="{js}" style="margin-top:.4em;max-height:16em;overflow:auto;line-height:1.7">'
-           "<small>Antippen übernimmt die Map ins Feld.</small>"]
-    chip = ('<span data-m="{m}" style="cursor:pointer;display:inline-block;margin:0 .3em .2em 0;'
-            'padding:0 .45em;border:1px solid #8aa;border-radius:.6em">{m}</span>')
+def map_argument(name, entries, current):
+    """Map-Feld im Formular: eine Auswahlliste statt freier Eingabe. Oben die Maps, die der Server hat, ganz
+    unten die aus ausgeschalteten Sammlungen (CUSTOM_JS graut sie aus). OliveTin zeigt Beschreibungen als
+    HTML, Map-Namen und Titel sind auf harmlose Zeichen begrenzt (MAP_FILE_RE, clean_title)."""
+    active, groups, reported = map_groups(name, entries)
+    choices, seen = [{"value": m, "title": m} for m in active], set(active)
     for title, state, maps in groups:
-        head = html.escape(title, quote=True)
-        if state in ("spiel", "an"):
-            if maps:
-                out.append(f"<div><strong>{head}</strong><br/>" + "".join(chip.format(m=m) for m in maps) + "</div>")
-        elif state == "offen":
-            out.append(f'<div><strong>{head}</strong><br/><small>Maps noch nicht bekannt. Sie erscheinen hier, '
-                       f'nachdem der Server einmal mit dieser Sammlung gestartet ist.</small></div>')
-        else:
-            body = ", ".join(maps) if maps else "Maps noch nicht bekannt"
-            out.append(f'<div style="opacity:.45"><strong>{head}</strong> (Sammlung aus)<br/>'
-                       f"<small>{body}</small></div>")
-    if not reported:
-        out.append("<small>Der Server hat seine Maps noch nicht gemeldet. Das passiert bei jedem Start, "
-                   "danach steht hier die vollständige Liste.</small>")
-    out.append("</div>")
-    return "".join(out)
+        for m in maps if state == "aus" else []:
+            if m not in seen:
+                seen.add(m)
+                choices.append({"value": m, "title": f"{m}{MAP_OFF_MARK}{title}"})
+    notes = ["Zur Auswahl stehen die Maps, die der Server hat."]
+    arg = {"choices": choices}
+    if current in active:
+        arg["default"] = current
+    else:
+        # Kein stiller Wechsel: Wer nur etwas anderes speichert, ändert die Map nicht mit
+        choices.insert(0, {"value": MAP_KEEP, "title": "Bitte eine Map wählen"})
+        arg["default"] = MAP_KEEP
+        if MAP_FILE_RE.fullmatch(current):
+            notes.append(f"<strong>Eingestellt ist {current}, diese Map hat der Server nicht.</strong>"
+                         if reported else f"Eingestellt ist {current}, der Server hat diese Map noch nicht gemeldet.")
+    waiting = [title for title, state, _ in groups if state == "offen"]
+    if waiting:
+        notes.append("Maps aus " + ", ".join(html.escape(t, quote=True) for t in waiting) +
+                     " erscheinen, nachdem der Server einmal mit dieser Sammlung gestartet ist.")
+    elif not reported:
+        notes.append("Der Server meldet seine Maps bei jedem Start, danach ist die Liste vollständig.")
+    arg["description"] = " ".join(notes)
+    return arg
 
 
 def workshop_label(e):
@@ -2530,7 +2562,7 @@ def cmd_workshop(args):
                 e = {"id": wid, "title": title, "kind": kind, "active": True, "items": items, "maps": maps}
                 entries.append(e)
                 msgs.append(f"{workshop_label(e)} hinzugefügt und aktiv.")
-                msgs.append("Welche Maps darin stecken, zeigt das Map-Feld in den Einstellungen, sobald der "
+                msgs.append("Welche Maps darin stecken, zeigt die Map-Auswahl in den Einstellungen, sobald der "
                             "Server einmal mit der Sammlung gestartet ist.")
                 if kind == "collection" and not items:
                     msgs.append("Hinweis: Die Sammlung ist leer oder enthält nichts für Garry's Mod.")
@@ -2571,6 +2603,11 @@ def cmd_workshop(args):
             sys.exit(3)
         save_workshop(args.name, entries)
         prepare_game_files(g)
+        current = read_env(os.path.join(STACKS, args.name, ".env")).get("MAP", "")
+        _, groups, _ = map_groups(args.name, entries)
+        off = any(state == "aus" and current in maps for _, state, maps in groups)
+        if off or (args.op in ("remove", "set") and map_problem(g, current)):
+            msgs.append(f"Achtung, bitte eine andere Map wählen. {map_problem(g, current)}")
     for m in msgs:
         print(m)
     active = sum(1 for e in entries if e["active"])
@@ -2697,13 +2734,13 @@ def cmd_set_setting(args):
     if s is None:
         die(f"{args.key} ist für {g['title']} nicht über das Dashboard änderbar")
     value, shown = check_setting(s, args.value)
+    if args.key == "MAP" and map_problem(g, value):
+        die(map_problem(g, value))
     path = os.path.join(STACKS, args.name, ".env")
     guard_versions(g, dict(read_env(path), **{args.key: value}))
     set_env_value(path, args.key, value)
     prepare_game_files(g)
     print(f"{s['title']} geändert." if s.get("type") == "secret" else f"{s['title']}: {shown}")
-    if args.key == "MAP" and map_hint(g, value):
-        print(map_hint(g, value))
     regenerate_quietly()
 
 
@@ -2724,8 +2761,12 @@ def cmd_set_settings(args):
         s = allowed[key]
         if s.get("type") == "secret" and value == "":
             continue  # leeres Passwortfeld: unverändert lassen
+        if key == "MAP" and value == MAP_KEEP and g.get("workshop") == "garrysmod":
+            continue
         value, shown = check_setting(s, value)
         if env.get(key, "") != value:
+            if key == "MAP" and map_problem(g, value):
+                die(map_problem(g, value))
             changes.append((s, value, shown))
     if not changes:
         print("Keine Änderung.")
@@ -2736,8 +2777,6 @@ def cmd_set_settings(args):
     prepare_game_files(g)
     for s, value, shown in changes:
         print(f"{s['title']} geändert." if s.get("type") == "secret" else f"{s['title']}: {shown}")
-        if s["key"] == "MAP" and map_hint(g, value):
-            print(map_hint(g, value))
     regenerate_quietly()
 
 
