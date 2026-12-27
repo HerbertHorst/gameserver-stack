@@ -2192,6 +2192,24 @@ if [ "${#ids[@]}" -eq 0 ]; then rm -rf "$work"; exit 0; fi
 # Datei eines Addons im SteamCMD-Ordner: .gma, bei alten Addons eine LZMA-gepackte .bin
 content() { find "$work/steamapps/workshop/content/4000/$1" -type f \\( -name '*.gma' -o -name '*.bin' \\) -size +0 2>/dev/null | head -n 1; }
 
+# LZMA entpacken: Im Image fehlen xz und python3, dpkg-deb ist auf Debian immer da und kann das Format.
+# Dafür kommt die Datei als data.tar.lzma in ein Debian-Paket (ar-Archiv, Einträge auf gerade Länge gebracht).
+unpack() {
+  local size rc head='%-16s%-12s%-6s%-6s%-8s%-10s`\\n'
+  size="$(stat -c %s "$1")" || return 1
+  {
+    printf '!<arch>\\n'
+    printf "$head" debian-binary 0 0 0 100644 4; printf '2.0\\n'
+    printf "$head" control.tar 0 0 0 100644 0
+    printf "$head" data.tar.lzma 0 0 0 100644 "$size"
+    cat "$1"
+    [ $((size % 2)) -eq 0 ] || echo
+  } > "$2.deb"
+  dpkg-deb --fsys-tarfile "$2.deb" > "$2"; rc=$?
+  rm -f "$2.deb"
+  return "$rc"
+}
+
 fetch() {
   local list
   list="$(mktemp)" || return 1
@@ -2230,8 +2248,7 @@ for id in "${ids[@]}"; do
   if [ "$(head -c 4 "$f" | tr -d '\\0')" = GMAD ]; then
     ln -f "$f" "$gma" 2>/dev/null || cp -f "$f" "$gma" || continue
   elif [ ! -s "$gma" ] || [ "$f" -nt "$gma" ]; then
-    command -v xz > /dev/null || { apt-get -qq update && apt-get -qq install -y --no-install-recommends xz-utils; } > /dev/null 2>&1
-    if ! xz --format=lzma -dc < "$f" > "$gma.neu" || [ "$(head -c 4 "$gma.neu" | tr -d '\\0')" != GMAD ]; then
+    if ! unpack "$f" "$gma.neu" || [ "$(head -c 4 "$gma.neu" | tr -d '\\0')" != GMAD ]; then
       rm -f "$gma.neu"
       say "Addon $id ließ sich nicht entpacken"
       continue

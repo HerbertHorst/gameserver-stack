@@ -917,7 +917,7 @@ def test_user_sh():
                            (os.path.join(addons, "eigenes.gma"), "GMADeigen")):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
-        for name, blob in (("11.gma", b"GMAD\x03neu"), ("22.bin", lzma.compress(b"GMAD\x03alt", lzma.FORMAT_ALONE)),
+        for name, blob in (("11.gma", b"GMAD\x03neu"), ("22_legacy.bin", lzma.compress(b"GMAD\x03alt", lzma.FORMAT_ALONE)),
                            ("33.bin", b"kaputt")):
             with open(os.path.join(base, "data", name), "wb") as f:
                 f.write(blob)
@@ -928,7 +928,7 @@ echo lauf >> "{base}/laeufe"
 work=$(sed -n 's/^force_install_dir //p' "$2")
 for id in $(sed -n 's/^workshop_download_item 4000 //p' "$2"); do
   [ "$id" = 22 ] && [ "$(wc -l < "{base}/laeufe")" -lt 2 ] && continue
-  for f in "{base}/data/$id".*; do
+  for f in "{base}/data/$id"[._]*; do
     [ -e "$f" ] && mkdir -p "$work/steamapps/workshop/content/4000/$id" && cp "$f" "$work/steamapps/workshop/content/4000/$id/"
   done
 done
