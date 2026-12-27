@@ -716,10 +716,11 @@ def test_workshop(root, env):
     assert "filedetails/?id=100" in run(env, "workshop", "gmod2", "list").stdout
     assert [c["value"] for c in boxes["entfernen"]["choices"]] == ["-", "100", "200", "300"]
     form = {a["name"]: a for a in acts["Alle Einstellungen · Garry's Mod"]["arguments"]}
-    assert form["s_map"]["type"] == "regex:[A-Za-z0-9_.-]{1,64}", form["s_map"]
+    assert "type" not in form["s_map"] and "suggestions" not in form["s_map"], "Auswahlliste, keine freie Eingabe"
     # Solange der Server seine Maps nicht gemeldet hat: nur die beiden, die zum Spiel gehören
-    assert sorted(form["s_map"]["suggestions"]) == ["gm_construct", "gm_flatgrass"], form["s_map"]
-    assert "noch nicht gemeldet" in form["s_map"]["description"] and "ttt_" not in form["s_map"]["description"]
+    assert [c["value"] for c in form["s_map"]["choices"]] == ["gm_construct", "gm_flatgrass"], form["s_map"]
+    assert form["s_map"]["default"] == "gm_flatgrass" and "nachdem der Server einmal" in form["s_map"]["description"]
+    assert conf["enableCustomJs"] is True and gs.MAP_OFF_MARK in read(root, "dash", "custom-webui", "custom.js")
     assert read(gf, "gameserver_stack_maps.lua").count("gameserver_stack_maps.json") >= 1
     wj = {x["name"]: x for x in json.loads(read(root, "generated", "watcher.json"))["games"]}
     assert wj["gmod2"]["maps_report"].endswith("/garrysmod/data/gameserver_stack_maps.json") and "maps_report" not in wj["ark"]
@@ -746,45 +747,55 @@ def test_workshop(root, env):
         run(env, "generate")
         acts_now = {a["title"]: a for a in load(root, "dash", "config.yaml")["actions"]}
         f = {a["name"]: a for a in acts_now["Alle Einstellungen · Garry's Mod"]["arguments"]}["s_map"]
-        return sorted(f["suggestions"]), f["description"]
-    sug, desc = map_field()
-    assert sug == ["eigene_map", "gm_construct", "gm_flatgrass", "gm_sand", "lose_map", "ttt_a", "ttt_b"], sug
-    assert 'data-m="ttt_a"' in desc and 'data-m="gm_sand"' in desc and "onerror" not in desc and "boese" not in desc
-    assert "getElementsByName('s_map')" in desc and "noch nicht gemeldet" not in desc
-    assert desc.index("Zum Spiel") < desc.index("Unsere TTT-Sammlung") and "opacity" not in desc
+        on = [c["value"] for c in f["choices"] if gs.MAP_OFF_MARK not in c["title"]]
+        off = [c["value"] for c in f["choices"] if gs.MAP_OFF_MARK in c["title"]]
+        assert [c["value"] for c in f["choices"]] == on + off, "ausgeschaltete Sammlungen stehen ganz unten"
+        return on, off, f
+    on, off, f = map_field()
+    assert on == ["eigene_map", "gm_construct", "gm_flatgrass", "gm_sand", "lose_map", "ttt_a", "ttt_b"] and not off, f
+    assert f["default"] == "gm_flatgrass" and "onerror" not in str(f) and "boese" not in str(f), f
     # Wer nur mitspielt, bekommt dieselbe Liste
     mit = {a["title"]: a for a in load(root, "dash", "config.yaml")["actions"]}["Einstellungen · Garry's Mod"]
-    assert sorted(mit["arguments"][0]["suggestions"]) == sug
+    assert mit["arguments"][0]["choices"] == f["choices"]
 
-    # Sammlung aus: ihre Maps werden nicht mehr vorgeschlagen und stehen ausgegraut unter den aktiven
+    # Sammlung aus: ihre Maps stehen ganz unten und lassen sich nicht mehr einstellen
     ws("off", "200")
-    sug, desc = map_field()
-    assert "gm_sand" not in sug and "ttt_a" in sug and "lose_map" in sug, sug
-    grey = desc.index('<div style="opacity:.45">')
-    assert desc.index('data-m="ttt_b"') < grey < desc.index("gm_sand") and "(Sammlung aus)" in desc, desc
-    assert 'data-m="gm_sand"' not in desc, "ausgegraute Maps lassen sich nicht antippen"
+    on, off, f = map_field()
+    assert "gm_sand" not in on and "ttt_a" in on and "lose_map" in on and off == ["gm_sand"], f
+    assert f["choices"][-1]["title"] == "gm_sand · Sammlung aus: Sandbox-Kram", f
+    err = run(env, "set-settings", "gmod2", "spieler", "MAP=gm_sand", ok=False).stderr
+    assert "ausgeschalteten Sammlung Sandbox-Kram" in err and "MAP=gm_flatgrass\n" in read(sdir, ".env"), err
     # Beim nächsten Start meldet der Server die Maps der ausgeschalteten Sammlung nicht mehr: sie bleiben gemerkt
     later = dict(report, all=[m for m in report["all"] if m != "gm_sand"],
                  addons={"101": ["ttt_a"], "104": ["ttt_b"]}, mounted=["101", "102", "104", "300"])
     assert watcher.update_maps("gmod2", json.dumps(later), st) is True
-    sug, desc = map_field()
-    assert "gm_sand" not in sug and desc.index("(Sammlung aus)") < desc.index("gm_sand"), desc
+    on, off, f = map_field()
+    assert "gm_sand" not in on and off == ["gm_sand"], f
     # Alle Sammlungen aus: Workshop-Maps ohne Zuordnung gibt es dann auch nicht mehr
     ws("off", "100")
     ws("off", "300")
-    sug, desc = map_field()
-    assert sug == ["eigene_map", "gm_construct", "gm_flatgrass"], sug
+    on, off, f = map_field()
+    assert on == ["eigene_map", "gm_construct", "gm_flatgrass"] and off == ["ttt_a", "ttt_b", "gm_sand"], f
     for wid in ("100", "200", "300"):
         ws("on", wid)
-    # Speichern einer Map, die der Server nicht hat: es geht, aber mit deutlichem Hinweis
-    out = run(env, "set-setting", "--", "gmod2", "MAP", "ttt_gibtsnicht").stdout
-    assert "laut seiner letzten Meldung nicht" in out, out
-    out = run(env, "set-settings", "gmod2", "spieler", "MAP=ttt_a").stdout
-    assert "Map: ttt_a" in out and "Hinweis" not in out, out
+    # Eine Map, die der Server nicht hat, lässt sich auf keinem Weg einstellen
+    for cmd in (["set-setting", "--", "gmod2", "MAP", "ttt_gibtsnicht"],
+                ["set-settings", "gmod2", "leitung", "MAXPLAYERS=8", "MAP=ttt_gibtsnicht"]):
+        assert "gibt es auf dem Server nicht" in run(env, *cmd, ok=False).stderr, cmd
+    e = read(sdir, ".env")
+    assert "MAP=gm_flatgrass\n" in e and "MAXPLAYERS=12\n" in e, "abgelehnt heißt: nichts geändert"
+    assert "Map: ttt_a" in run(env, "set-settings", "gmod2", "spieler", "MAP=ttt_a").stdout
+    # Sammlung der eingestellten Map aus: deutlicher Hinweis, das Formular verlangt eine neue Wahl
+    assert "bitte eine andere Map wählen" in ws("off", "100")
+    on, off, f = map_field()
+    assert f["default"] == "-" and on[0] == "-" and "ttt_a" in off and "Eingestellt ist ttt_a" in f["description"], f
+    out = run(env, "set-settings", "gmod2", "leitung", "MAP=-", "MAXPLAYERS=16").stdout
+    assert "Map" not in out and "MAP=ttt_a\n" in read(sdir, ".env"), "ohne Wahl bleibt die Map unverändert"
+    assert "andere Map" not in ws("on", "100")
     run(env, "set-setting", "--", "gmod2", "MAP", "gm_flatgrass")
     # Eine aktive Sammlung, mit der der Server noch nie lief
     data = json.loads(read(sdir, "workshop.json"))
-    assert gs.map_groups("gmod2", [dict(data["entries"][0], items=["555"], title="Neu")], [])[1][-1] == ("Neu", "offen", [])
+    assert gs.map_groups("gmod2", [dict(data["entries"][0], items=["555"], title="Neu")])[1][-1] == ("Neu", "offen", [])
 
     # Datei aus dem Container lesen: nur normale Dateien, keine Links
     import tarfile
@@ -850,7 +861,7 @@ def test_workshop(root, env):
 
     # TTT-Werte und Spielmodus: über das Formular in die .env und als Lua-Datei auf den Server
     run(env, "set-settings", "gmod2", "leitung", "GAMEMODE=terrortown", "TTT_TRAITOR_PCT=0.3", "TTT_KARMA=0",
-        "MAP=ttt_67thway_v14")
+        "MAP=gm_construct")
     e = read(sdir, ".env")
     assert "GAMEMODE=terrortown\n" in e and "TTT_TRAITOR_PCT=0.3\n" in e and "TTT_KARMA=0\n" in e, e
     lua = read(gf, "gameserver_stack_settings.lua")
@@ -859,7 +870,7 @@ def test_workshop(root, env):
     for bad in (["GAMEMODE=terror town"], ["GAMEMODE=../x"], ["TTT_TRAITOR_PCT=0.9"], ["MAP=a b"]):
         run(env, "set-settings", "gmod2", "leitung", *bad, ok=False)
     run(env, "set-settings", "gmod2", "spieler", "GAMEMODE=sandbox", ok=False)
-    run(env, "set-settings", "gmod2", "spieler", "MAP=gm_meine_map")
+    run(env, "set-settings", "gmod2", "spieler", "MAP=eigene_map")
     dc = read(sdir, "docker-compose.yml")
     assert "+gamemode ${GAMEMODE:-sandbox}" in dc and "./gs-files:/opt/custom:ro" in dc, dc
 
