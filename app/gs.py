@@ -2200,7 +2200,7 @@ unpack() {
   {
     printf '!<arch>\\n'
     printf "$head" debian-binary 0 0 0 100644 4; printf '2.0\\n'
-    printf "$head" control.tar 0 0 0 100644 0
+    printf "$head" control.tar 0 0 0 100644 1024; head -c 1024 /dev/zero  # leeres tar, neuere dpkg lehnen 0 Byte ab
     printf "$head" data.tar.lzma 0 0 0 100644 "$size"
     cat "$1"
     [ $((size % 2)) -eq 0 ] || echo
