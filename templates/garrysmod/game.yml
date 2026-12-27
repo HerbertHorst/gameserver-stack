@@ -18,8 +18,7 @@ settings:
     title: Map
     type: text
     pattern: "[A-Za-z0-9_.-]{1,64}"
-    description: Name der Map ohne .bsp. Zum Spiel gehören nur gm_flatgrass und gm_construct, alle anderen kommen aus aktiven Workshop-Sammlungen. Die Liste darunter zeigt, was der Server wirklich hat.
-    suggestions: [gm_flatgrass, gm_construct]
+    # Im Dashboard eine Auswahlliste mit den Maps, die der Server meldet
   - key: GAMEMODE
     title: Spielmodus
     role: leitung
