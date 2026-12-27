@@ -838,6 +838,7 @@ def gen_dashboard(cfg, games, users):
         items = [{"type": "display",
                   "title": (f"<strong>{{{{ {ent}.StateText }}}}</strong><br/>"
                             f"Spieler: {{{{ {ent}.Players }}}} · Map: {{{{ {ent}.Map }}}}<br/>"
+                            f"RAM: {{{{ {ent}.Ram }}}}<br/><strong>{{{{ {ent}.Warning }}}}</strong><br/>"
                             f"<small>Stand {{{{ {ent}.Updated }}}}</small>")}]
         items.append(action(f"Start {t}", "▶️", spiel, [game_sh, "start", n], 900))
         items.append(action(f"Stop {t}", "⏹️", spiel, [game_sh, "stop", n], 300))
@@ -1047,7 +1048,7 @@ def gen_watcher_cfg(cfg, games):
 
 def placeholder_entity(g):
     return json.dumps({"Name": g["name"], "Title": g["title"], "State": "unknown", "StateText": "Unbekannt",
-                       "Players": "-", "Map": "-", "Updated": "-"}, ensure_ascii=False) + "\n"
+                       "Players": "-", "Map": "-", "Ram": "-", "Warning": "", "Updated": "-"}, ensure_ascii=False) + "\n"
 
 
 def read_text(path):
@@ -1091,7 +1092,7 @@ def generate():
     users = load_users()
     for g in games:
         p = os.path.join(DASH_DIR, "entities", f"{g['name']}.json")
-        if not os.path.exists(p):
+        if '"Warning"' not in (read_text(p) or ""):   # fehlt oder von einer Version ohne RAM-Anzeige
             write_file(p, placeholder_entity(g))
     write_file(os.path.join(GEN, "watcher.json"), gen_watcher_cfg(cfg, games))
     write_file(os.path.join(GEN, "core.env"), gen_core_env(cfg))
@@ -3130,7 +3131,11 @@ def cmd_template_update(args):
         trial["games"] = [new if x["name"] == args.name else x for x in trial["games"]]
         validate(trial)
 
-        backup = os.path.join(sdir, f".vorher-{time.strftime('%Y%m%d-%H%M%S')}")
+        base = backup = os.path.join(sdir, f".vorher-{time.strftime('%Y%m%d-%H%M%S')}")
+        n = 1
+        while os.path.exists(backup):   # zweimal in derselben Sekunde
+            n += 1
+            backup = f"{base}-{n}"
         os.makedirs(backup)
         for fn in ("docker-compose.yml", ".env"):
             if os.path.exists(os.path.join(sdir, fn)):

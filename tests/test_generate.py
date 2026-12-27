@@ -564,7 +564,64 @@ def test_watcher_logic():
     assert msg == "Läuft ohne Map: ttt_minecraft_b5 fehlt auf dem Server (aktive Workshop-Sammlung?)", msg
     assert watcher.log_problem("Connection to Steam servers successful.") is None and watcher.log_problem("") is None
     assert watcher.log_problem("map load failed: <b>x</b> not found or invalid") is None
+    test_ram_warning(watcher)
     print("Watcher-Logik: ok")
+
+
+def test_ram_warning(watcher):
+    gb = 1024 ** 3
+
+    def stats(used, limit, **detail):
+        return {"memory_stats": {"usage": int(used * gb), "limit": int(limit * gb),
+                                 "stats": {k: int(v * gb) for k, v in detail.items()}}}
+    # Datei-Cache zählt nicht mit (cgroup v2 und v1), ohne Grenze gilt der RAM von Unraid
+    assert watcher.ram_usage(stats(15, 16, active_file=2, inactive_file=3), 64 * gb) == (10 * gb, 16 * gb)
+    assert watcher.ram_usage(stats(15, 16, total_active_file=2, total_inactive_file=3, active_file=0), 0) == (10 * gb, 16 * gb)
+    assert watcher.ram_usage(stats(8, 10 ** 6), 32 * gb) == (8 * gb, 32 * gb)
+    for empty in (None, {}, {"memory_stats": {}}):
+        assert watcher.ram_usage(empty, 32 * gb) is None
+    s = watcher.GameState()
+    assert watcher.ram_status(s, (8 * gb, 16 * gb)) == ("8.0 von 16 GB (50\u00a0%)", "")
+    assert "RAM fast voll" in watcher.ram_status(s, (14 * gb, 16 * gb))[1]
+    assert watcher.ram_status(s, (13.2 * gb, 16 * gb))[1], "zwischen 80 und 85 % bleibt die Warnung an"
+    assert not watcher.ram_status(s, (12 * gb, 16 * gb))[1]
+    assert not watcher.ram_status(s, (13.2 * gb, 16 * gb))[1], "von unten warnt sie erst ab 85 %"
+    assert watcher.ram_status(s, None) == ("-", "")
+    text, warning = watcher.ram_status(s, (15.5 * gb, 16 * gb), int(1.5 * gb))
+    assert text.endswith(", Swap 1.5 GB") and "Swap wird benutzt" in warning, (text, warning)
+    assert watcher.ram_status(s, (8 * gb, 16 * gb), 50 * 1024 ** 2) == ("8.0 von 16 GB (50\u00a0%)", ""), "kleine Mengen sind normal"
+    for code, out, want in ((0, b"1610612736\n", 1610612736), (1, b"", 0), (0, b"max", 0), (0, None, 0)):
+        fake = type("C", (), {"exec_run": lambda self, cmd, **kw: type("R", (), {"exit_code": code, "output": out})})()
+        assert watcher.swap_used(fake) == want, out
+
+    # handle(): Werte landen in der Statusdatei, nach einem Abbruch wegen RAM steht der Grund dort
+    class Api:
+        def stats(self, cid, stream, one_shot):
+            assert (stream, one_shot) == (False, True)
+            return stats(15, 16)
+
+    class Cont:
+        id, labels = "x", {"gs.game": "ramtest"}
+
+        def __init__(self, status, oom):
+            self.status, self.attrs = status, {"State": {"OOMKilled": oom, "StartedAt": "t1"}}
+
+    class Client:
+        api = Api()
+
+        def __init__(self, cont):
+            self.containers = type("C", (), {"get": staticmethod(lambda name: cont)})
+    got = []
+    orig, watcher.write_entity = watcher.write_entity, lambda name, data, state, now: got.append(data)
+    try:
+        game = {"name": "ramtest", "title": "Test", "query": {"type": "none"}}
+        for cont in (Cont("running", False), Cont("exited", True), Cont("exited", False)):
+            watcher.handle(Client(cont), game, watcher.GameState(), 0)
+    finally:
+        watcher.write_entity = orig
+    assert "RAM fast voll" in got[0]["Warning"] and got[0]["StateText"].startswith("Läuft"), got[0]
+    assert got[1]["StateText"] == watcher.OOM_TEXT and got[1]["Ram"] == "-" and not got[1]["Warning"], got[1]
+    assert got[2]["StateText"] == "Gestoppt", got[2]
 
 
 def test_ram(root, env):
