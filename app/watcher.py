@@ -46,6 +46,7 @@ class GameState:
         self.stopping = False
         self.last_written = None   # (Inhalt ohne Zeitstempel, Zeit)
         self.maps_seen = None      # zuletzt verarbeitete Map-Meldung des Servers (Rohtext)
+        self.ram_high = False      # RAM-Warnung ist gerade an
 
 
 def decide(state, now, running, started_at, answer, limit_s):
@@ -73,6 +74,48 @@ def decide(state, now, running, started_at, answer, limit_s):
     if rest <= 0:
         return "Wird gestoppt (keine Spieler)", True
     return text or f"Läuft, leer (Stopp in ca. {int(rest / 60) + 1} min)", False
+
+
+RAM_WARN, RAM_CLEAR = 85, 80   # Prozent der RAM-Grenze: Warnung an bzw. wieder aus
+OOM_TEXT = "Abgestürzt: RAM-Grenze erreicht. Bitte RAM-Grenze erhöhen"
+
+
+def ram_usage(stats, host_total):
+    """(benutzt, Grenze) in Bytes aus den Docker-Statistiken oder None. Der Datei-Cache zählt nicht mit:
+    den gibt der Kernel frei, bevor er einen Server beendet."""
+    mem = (stats or {}).get("memory_stats") or {}
+    used, limit = mem.get("usage"), mem.get("limit") or 0
+    if not used:
+        return None
+    detail = mem.get("stats") or {}
+    for key in ("active_file", "inactive_file"):
+        used -= detail.get(f"total_{key}", detail.get(key, 0))   # total_*: cgroup v1
+    if host_total and (not limit or limit > host_total):
+        limit = host_total
+    return (max(0, used), limit) if limit else None
+
+
+def ram_status(state, usage):
+    """Texte für das Dashboard: (Auslastung, Warnung oder "")."""
+    if usage is None:
+        state.ram_high = False
+        return "-", ""
+    used, limit = usage
+    pct = used * 100 / limit
+    state.ram_high = pct >= (RAM_CLEAR if state.ram_high else RAM_WARN)
+    text = f"{used / 1024 ** 3:.1f} von {round(limit / 1024 ** 3, 1):g} GB ({pct:.0f}\u00a0%)"
+    warning = "⚠️ RAM fast voll. Bitte im Spiel speichern, dann neu starten oder die RAM-Grenze erhöhen."
+    return text, warning if state.ram_high else ""
+
+
+def host_ram_bytes():
+    """Arbeitsspeicher von Unraid (ein Container sieht den des Hosts), 0 wenn unbekannt."""
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        with open("/proc/meminfo", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) * 1024
+    return 0
 
 
 MAP_FAILED_RE = re.compile(r"map load failed: ([A-Za-z0-9_.-]{1,64}) not found or invalid")
@@ -297,6 +340,7 @@ def handle(client, game, state, now):
     env = read_env(os.path.join(ROOT, "stacks", name, ".env"))
     data = {"Name": name, "Title": safe_text(game.get("title", name), 60), "State": "missing", "Players": "-",
             "Map": safe_text(map_from_env(env, game.get("map_key") or "MAP")),
+            "Ram": "-", "Warning": "",
             "Updated": datetime.now().strftime("%H:%M:%S")}
     cont = None
     try:
@@ -313,6 +357,12 @@ def handle(client, game, state, now):
         data["StateText"] = "Wird gestoppt"
         write_entity(name, data, state, now)
         return
+    usage = None
+    if running:
+        # one_shot: Docker antwortet sofort, statt für die CPU-Werte eine Sekunde zu messen
+        with contextlib.suppress(Exception):
+            usage = ram_usage(client.api.stats(cont.id, stream=False, one_shot=True), host_ram_bytes())
+    data["Ram"], data["Warning"] = ram_status(state, usage)
     has_query = (game.get("query") or {}).get("type") in QUERY_TYPES
     if running and not has_query:
         state.idle_since = None
@@ -339,6 +389,8 @@ def handle(client, game, state, now):
     else:
         decide(state, now, False, None, None, 0)
         data["StateText"] = STATE_TEXT.get(data["State"], safe_text(data["State"]).capitalize())
+        if data["State"] == "exited" and cont.attrs["State"].get("OOMKilled"):
+            data["StateText"] = OOM_TEXT
     write_entity(name, data, state, now)
 
 
