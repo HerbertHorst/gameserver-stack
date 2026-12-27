@@ -683,17 +683,39 @@ def test_workshop(root, env):
     data = json.loads(read(sdir, "workshop.json"))["entries"]
     assert data[0]["items"] == ["101", "102", "104"], "verschachtelt, ohne Doppelte, Gesperrtes und Fremdes"
     assert "<" not in data[0]["title"] and "$" not in data[0]["title"], data[0]["title"]
-    ids = read(gf, "srcds_workshop_ids.txt")
-    assert '"1"\t{ "wsid"\t"101" }' in ids and '"wsid"\t"104"' in ids and "105" not in ids, ids
+    # Eine Sammlung lädt der Server selbst, für SteamCMD bleibt nichts übrig
+    assert "WORKSHOP_PARAMS=+host_workshop_collection 100\n" in read(sdir, ".env")
+    assert "+map ${MAP} ${WORKSHOP_PARAMS:-} ${EXTRA_PARAMS}" in read(sdir, "docker-compose.yml")
+    assert read(gf, "addons.txt") == "", read(gf, "addons.txt")
     assert 'ipairs({"101", "102", "104"})' in read(gf, "gameserver_stack_workshop.lua")
     assert os.stat(os.path.join(gf, "user.sh")).st_mode & 0o111, "user.sh muss ausführbar sein"
-    assert "/opt/custom" in read(gf, "user.sh") and "cfg/srcds_workshop_ids.txt" in read(gf, "user.sh")
+    assert "/opt/custom" in read(gf, "user.sh") and "workshop_download_item 4000" in read(gf, "user.sh")
     assert "schon da und aktiv" in ws("add", "100", code=3)
     ws("add", "200")
     ws("add", "https://steamcommunity.com/sharedfiles/filedetails/?id=300")
     for bad, needle in (("https://example.org/x", "kein Link"), ("999", "gibt es im Steam Workshop nicht"),
                         ("400", "nicht zu Garry's Mod"), ("1;id", "kein Link"), ("", "kein Link")):
         assert needle in ws("add", bad, fail=True), bad
+    # Weitere Sammlungen und einzelne Addons: nur das, was nicht schon in der ersten Sammlung steckt
+    assert "WORKSHOP_PARAMS=+host_workshop_collection 100\n" in read(sdir, ".env")
+    assert read(gf, "addons.txt") == "201\n300\n", read(gf, "addons.txt")
+    # Ältere docker-compose.yml ohne die Variable: gs ergänzt sie
+    dc_path = os.path.join(sdir, "docker-compose.yml")
+    dc_now = read(dc_path)
+    with open(dc_path, "w", encoding="utf-8") as f:
+        f.write(dc_now.replace(" ${WORKSHOP_PARAMS:-}", ""))
+    g2 = gs.find_game(gs.validate(gs.load_cfg()), "gmod2")
+    gs.prepare_game_files(g2)
+    assert read(dc_path) == dc_now
+    # Sammlung von Hand in EXTRA_PARAMS: nicht doppelt übergeben
+    gs.set_env_value(os.path.join(sdir, ".env"), "EXTRA_PARAMS", "+host_workshop_collection 200")
+    err = io.StringIO()
+    with contextlib.redirect_stdout(err), contextlib.redirect_stderr(err):
+        gs.prepare_game_files(g2)
+    assert "WORKSHOP_PARAMS=\n" in read(sdir, ".env") and "Bitte dort entfernen" in err.getvalue(), err.getvalue()
+    assert read(gf, "addons.txt") == "101\n104\n300\n", read(gf, "addons.txt")
+    gs.set_env_value(os.path.join(sdir, ".env"), "EXTRA_PARAMS", "")
+    gs.prepare_game_files(g2)
     data = {e["id"]: e for e in json.loads(read(sdir, "workshop.json"))["entries"]}
     assert data["300"]["kind"] == "addon" and data["300"]["items"] == ["300"], data["300"]
 
@@ -817,8 +839,7 @@ def test_workshop(root, env):
     # Dashboard-Formular: an/aus und entfernen, unbekannte IDs werden abgelehnt
     out = ws("set", "100=1", "200=0", "300=1", "entfernen=-")
     assert "Sandbox-Kram (Sammlung, 2 Addons): aus" in out, out
-    ids = read(gf, "srcds_workshop_ids.txt")
-    assert '"wsid"\t"201"' not in ids and '"wsid"\t"102"' in ids and '"wsid"\t"300"' in ids, ids
+    assert read(gf, "addons.txt") == "300\n", read(gf, "addons.txt")
     assert "Keine Änderung" in ws("set", "100=1", "200=0", "300=1", "entfernen=-", code=3)
     for bad in (["999=1"], ["100=ja"], ["entfernen=999"], ["100"]):
         ws("set", *bad, fail=True)
@@ -843,7 +864,7 @@ def test_workshop(root, env):
     err = io.StringIO()
     with contextlib.redirect_stdout(err), contextlib.redirect_stderr(err):
         run_pre(gs.find_game(gs.validate(gs.load_cfg()), "gmod2"), refresh=True)
-    assert "letzte Stand" in err.getvalue() and '"wsid"\t"201"' in read(gf, "srcds_workshop_ids.txt")
+    assert "letzte Stand" in err.getvalue() and "WORKSHOP_PARAMS=+host_workshop_collection 200\n" in read(sdir, ".env")
     assert "nicht erreichbar" in ws("add", "300", fail=True)
     gs.steam_post = fake_post
     ws("off", "200")  # damit spätere Starts in den Tests kein Netz brauchen
@@ -877,6 +898,64 @@ def test_workshop(root, env):
     expect_invalid(env, root, lambda g: [x for x in g["games"] if x["name"] == "ark"][0]["settings"].append(
         {"key": "X", "title": "X", "choices": ["1"], "convar": "sv_x"}), "convar gibt es nur")
     print("Garry's Mod Workshop und TTT: ok")
+
+
+def test_user_sh():
+    """user.sh im Spiel-Container: SteamCMD-Attrappe, Addons als .gma und als alte gepackte .bin."""
+    import lzma
+    sys.path.insert(0, os.path.join(REPO, "app"))
+    import gs
+    base = tempfile.mkdtemp(prefix="usersh-")
+    try:
+        src, server, steam = (os.path.join(base, d) for d in ("custom", "server", "steamcmd"))
+        addons, cfg = (os.path.join(server, "garrysmod", d) for d in ("addons", "cfg"))
+        for d in (src, steam, addons, cfg, os.path.join(base, "data")):
+            os.makedirs(d)
+        sh = os.path.join(base, "user.sh")
+        for path, text in ((sh, gs.USER_SH), (os.path.join(src, "gameserver_stack_maps.lua"), "-- lua"),
+                           (os.path.join(cfg, "srcds_workshop_ids.txt"), '// x\n"gameserver_stack"\n{\n}\n'),
+                           (os.path.join(addons, "eigenes.gma"), "GMADeigen")):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        for name, blob in (("11.gma", b"GMAD\x03neu"), ("22.bin", lzma.compress(b"GMAD\x03alt", lzma.FORMAT_ALONE)),
+                           ("33.bin", b"kaputt")):
+            with open(os.path.join(base, "data", name), "wb") as f:
+                f.write(blob)
+        # Lädt 22 erst beim zweiten Anlauf, 44 nie
+        with open(os.path.join(steam, "steamcmd.sh"), "w") as f:
+            f.write(f"""#!/bin/bash
+echo lauf >> "{base}/laeufe"
+work=$(sed -n 's/^force_install_dir //p' "$2")
+for id in $(sed -n 's/^workshop_download_item 4000 //p' "$2"); do
+  [ "$id" = 22 ] && [ "$(wc -l < "{base}/laeufe")" -lt 2 ] && continue
+  for f in "{base}/data/$id".*; do
+    [ -e "$f" ] && mkdir -p "$work/steamapps/workshop/content/4000/$id" && cp "$f" "$work/steamapps/workshop/content/4000/$id/"
+  done
+done
+""")
+        os.chmod(os.path.join(steam, "steamcmd.sh"), 0o755)
+        env = dict(os.environ, GS_CUSTOM=src, SERVER_DIR=server, STEAMCMD_DIR=steam, DATA_DIR=base)
+
+        def start(*ids):
+            with open(os.path.join(src, "addons.txt"), "w") as f:
+                f.write("".join(f"{i}\n" for i in ids))
+            p = subprocess.run(["bash", sh], env=env, capture_output=True, text=True)
+            assert p.returncode == 0, p.stdout + p.stderr
+            return p.stdout
+        out = start("11", "22", "33", "44")
+        assert "2 von 4 Workshop-Addons" in out and "33 ließ sich nicht entpacken" in out, out
+        assert "44 ließ sich nicht laden" in out and read(base, "laeufe").count("lauf") == 3, out
+        assert sorted(os.listdir(addons)) == ["eigenes.gma", "gameserver_stack_11.gma", "gameserver_stack_22.gma"]
+        assert read(addons, "gameserver_stack_22.gma") == "GMAD\x03alt"
+        assert not os.listdir(cfg), "die Liste früherer Versionen kommt weg"
+        assert os.path.exists(os.path.join(server, "garrysmod", "lua", "autorun", "server", "gameserver_stack_maps.lua"))
+        start("22")
+        assert sorted(os.listdir(addons)) == ["eigenes.gma", "gameserver_stack_22.gma"]
+        start()
+        assert os.listdir(addons) == ["eigenes.gma"] and sorted(os.listdir(server)) == ["garrysmod"]
+    finally:
+        shutil.rmtree(base)
+    print("user.sh für Garry's Mod: ok")
 
 
 def test_game_sh(root):
@@ -1357,6 +1436,7 @@ def main():
         test_ram(root, env)
         test_mc_query()
         test_workshop(root, env)
+        test_user_sh()
         test_game_sh(root)
         print("Alle Tests bestanden")
     finally:

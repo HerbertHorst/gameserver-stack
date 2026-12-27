@@ -2151,7 +2151,7 @@ def cmd_whitelist(args):
 # Die Sammlungen stehen in stacks/<name>/workshop.json. Vor jedem Start schreibt gs daraus und aus den
 # Einstellungen Dateien nach stacks/<name>/gs-files/. Die Vorlage bindet den Ordner als /opt/custom ein,
 # das ich777-Image führt /opt/custom/user.sh vor dem Serverstart aus, und das kopiert die Dateien
-# in den Spielordner. Nur Admins dürfen Sammlungen hinzufügen: Addons sind Lua-Code, der auf dem Server
+# in den Spielordner und lädt fehlende Addons. Nur Admins dürfen Sammlungen hinzufügen: Addons sind Lua-Code, der auf dem Server
 # und bei allen Spielern läuft.
 GS_FILES = "gs-files"
 LUA_PREFIX = "gameserver_stack_"
@@ -2159,14 +2159,88 @@ MAP_NAME_RE = re.compile(r"[a-z0-9]{1,8}_[a-z0-9_]{1,55}")  # z.B. ttt_minecraft
 GS_FILES_HEADER = "Erzeugt von gameserver-stack aus dem Dashboard. Änderungen hier gehen beim nächsten Start verloren."
 USER_SH = """#!/bin/bash
 # """ + GS_FILES_HEADER + """
-# Das ich777-Image führt diese Datei vor jedem Start aus. Sie übernimmt Workshop-Liste und Einstellungen.
-src=/opt/custom
-dst="${SERVER_DIR:-/serverdata/serverfiles}/garrysmod"
-mkdir -p "$dst/cfg" "$dst/lua/autorun/server" || exit 1
-cp -f "$src/srcds_workshop_ids.txt" "$dst/cfg/srcds_workshop_ids.txt" || exit 1
+# Das ich777-Image führt diese Datei vor jedem Start als root aus. Sie übernimmt die Einstellungen und lädt per
+# SteamCMD die Addons aus addons.txt, die nicht über +host_workshop_collection kommen.
+src="${GS_CUSTOM:-/opt/custom}"
+server="${SERVER_DIR:-/serverdata/serverfiles}"
+steamcmd="${STEAMCMD_DIR:-/serverdata/steamcmd}"
+dst="$server/garrysmod"
+work="$server/gameserver_stack_workshop"
+say() { echo "---gameserver-stack: $*---"; }
+
+mkdir -p "$dst/addons" "$dst/lua/autorun/server" || exit 1
 rm -f "$dst/lua/autorun/server/""" + LUA_PREFIX + """"*.lua
 cp -f "$src/""" + LUA_PREFIX + """"*.lua "$dst/lua/autorun/server/" || exit 1
-echo "---gameserver-stack: Workshop-Liste und Einstellungen übernommen---"
+# Frühere Versionen übergaben die Addons in dieser Datei. Die eigene entfernen, sonst lädt ein
+# neueres Garry's Mod die Addons doppelt.
+if grep -qs '^"gameserver_stack"' "$dst/cfg/srcds_workshop_ids.txt"; then rm -f "$dst/cfg/srcds_workshop_ids.txt"; fi
+say "Einstellungen übernommen"
+
+ids=()
+while read -r id; do
+  [[ "$id" =~ ^[0-9]+$ ]] && ids+=("$id")
+done < "$src/addons.txt"
+
+# Addons, die nicht mehr dazugehören, aushängen
+for f in "$dst/addons/""" + LUA_PREFIX + """"*; do
+  [ -e "$f" ] || continue
+  id="${f##*_}"; id="${id%%.*}"
+  [[ " ${ids[*]} " == *" $id "* && "$f" == *.gma ]] || rm -f "$f"
+done
+if [ "${#ids[@]}" -eq 0 ]; then rm -rf "$work"; exit 0; fi
+
+# Datei eines Addons im SteamCMD-Ordner: .gma, bei alten Addons eine LZMA-gepackte .bin
+content() { find "$work/steamapps/workshop/content/4000/$1" -type f \\( -name '*.gma' -o -name '*.bin' \\) -size +0 2>/dev/null | head -n 1; }
+
+fetch() {
+  local list
+  list="$(mktemp)" || return 1
+  {
+    echo "@ShutdownOnFailedCommand 0"
+    echo "@NoPromptForPassword 1"
+    echo "force_install_dir $work"
+    echo "login anonymous"
+    for id in "$@"; do echo "workshop_download_item 4000 $id"; done
+    echo "quit"
+  } > "$list"
+  HOME="${DATA_DIR:-/serverdata}" timeout 3600 "$steamcmd/steamcmd.sh" +runscript "$list" < /dev/null
+  rm -f "$list"
+}
+
+if [ ! -f "$steamcmd/steamcmd.sh" ]; then
+  mkdir -p "$steamcmd"
+  wget -qO- https://media.steampowered.com/client/steamcmd_linux.tar.gz | tar -xz -C "$steamcmd" || say "SteamCMD ließ sich nicht laden"
+fi
+mkdir -p "$work" || exit 1
+say "${#ids[@]} Workshop-Addons per SteamCMD laden oder aktualisieren"
+todo=("${ids[@]}")
+for _ in 1 2 3; do  # SteamCMD bricht einzelne Downloads gelegentlich ab
+  fetch "${todo[@]}"
+  missing=()
+  for id in "${todo[@]}"; do [ -n "$(content "$id")" ] || missing+=("$id"); done
+  todo=("${missing[@]}")
+  [ "${#todo[@]}" -gt 0 ] || break
+done
+
+ok=0
+for id in "${ids[@]}"; do
+  f="$(content "$id")"
+  gma="$dst/addons/""" + LUA_PREFIX + """$id.gma"
+  if [ -z "$f" ]; then say "Addon $id ließ sich nicht laden"; continue; fi
+  if [ "$(head -c 4 "$f" | tr -d '\\0')" = GMAD ]; then
+    ln -f "$f" "$gma" 2>/dev/null || cp -f "$f" "$gma" || continue
+  elif [ ! -s "$gma" ] || [ "$f" -nt "$gma" ]; then
+    command -v xz > /dev/null || { apt-get -qq update && apt-get -qq install -y --no-install-recommends xz-utils; } > /dev/null 2>&1
+    if ! xz --format=lzma -dc < "$f" > "$gma.neu" || [ "$(head -c 4 "$gma.neu" | tr -d '\\0')" != GMAD ]; then
+      rm -f "$gma.neu"
+      say "Addon $id ließ sich nicht entpacken"
+      continue
+    fi
+    mv -f "$gma.neu" "$gma"
+  fi
+  ok=$((ok + 1))
+done
+say "$ok von ${#ids[@]} Workshop-Addons eingehängt"
 """
 
 
@@ -2196,10 +2270,12 @@ end
 local function melden()
 \tlocal out = { all = maps_in("GAME"), workshop = maps_in("WORKSHOP"), addons = {}, mounted = {} }
 \tfor _, a in pairs(engine.GetAddons() or {}) do
-\t\tif a.mounted and a.wsid and a.title then
-\t\t\tout.mounted[#out.mounted + 1] = tostring(a.wsid)
+\t\t-- Von user.sh geladene Addons tragen ihre ID im Dateinamen
+\t\tlocal id = string.match(tostring(a.file or ""), "gameserver_stack_(%d+)%.gma$") or a.wsid
+\t\tif a.mounted and id and a.title then
+\t\t\tout.mounted[#out.mounted + 1] = tostring(id)
 \t\t\tlocal maps = maps_in(a.title)
-\t\t\tif #maps > 0 then out.addons[tostring(a.wsid)] = maps end
+\t\t\tif #maps > 0 then out.addons[tostring(id)] = maps end
 \t\tend
 \tend
 \tfile.Write("gameserver_stack_maps.json", util.TableToJSON(out))
@@ -2413,6 +2489,44 @@ def parse_workshop_id(text):
         "https://steamcommunity.com/sharedfiles/filedetails/?id=123456789 oder nur die Zahl.")
 
 
+# Garry's Mod nimmt beim Start genau eine Sammlung (+host_workshop_collection, verschachtelte eingeschlossen) und
+# lädt sie selbst. Weitere Sammlungen und einzelne Addons holt user.sh per SteamCMD und legt sie als .gma nach
+# garrysmod/addons. Eine Liste von IDs (cfg/srcds_workshop_ids.txt) liest erst eine kommende Version des Spiels.
+WORKSHOP_ENV = "WORKSHOP_PARAMS"
+MANUAL_COLLECTION_RE = re.compile(r"\+host_workshop_collection[\s\"']+([0-9]{1,20})")
+
+
+def main_collection(env, entries):
+    """(Sammlungs-ID oder "", von Hand gesetzt): die Sammlung, die der Server selbst lädt. Das ist die größte
+    aktive, damit für SteamCMD wenig übrig bleibt. Steht eine in EXTRA_PARAMS, gilt diese."""
+    m = MANUAL_COLLECTION_RE.search(env.get("EXTRA_PARAMS", ""))
+    if m:
+        return m.group(1), True
+    colls = [e for e in entries if e["active"] and e["kind"] == "collection" and e["items"]]
+    return (max(colls, key=lambda e: len(e["items"]))["id"] if colls else ""), False
+
+
+def update_workshop_params(sdir, env, entries):
+    """Startparameter für die Sammlung in die .env schreiben. Ältere docker-compose.yml bekommen die Variable."""
+    main, manual = main_collection(env, entries)
+    value = f"+host_workshop_collection {main}" if main and not manual else ""
+    if env.get(WORKSHOP_ENV, "") != value:
+        set_env_value(os.path.join(sdir, ".env"), WORKSHOP_ENV, value)
+    if manual:
+        log(f"Hinweis: In EXTRA_PARAMS steht +host_workshop_collection {main}. Diese Sammlung lädt der Server immer, "
+            "auch wenn sie im Dashboard aus ist. Bitte dort entfernen.")
+    path = os.path.join(sdir, "docker-compose.yml")
+    text = read_text(path) or ""
+    if WORKSHOP_ENV in text:
+        return
+    new = text.replace("+map ${MAP} ${EXTRA_PARAMS}", "+map ${MAP} ${" + WORKSHOP_ENV + ":-} ${EXTRA_PARAMS}")
+    if new != text:
+        write_file(path, new)
+    elif value:
+        log(f"Hinweis: Die docker-compose.yml in {sdir} übergibt {WORKSHOP_ENV} nicht, der Server lädt die Sammlung "
+            f"{main} nicht. Einmal 'gs template-update {os.path.basename(sdir)}' ausführen.")
+
+
 def gen_workshop_files(g, env, entries):
     """{Dateiname: Inhalt} für stacks/<name>/gs-files."""
     ids, seen = [], set()
@@ -2425,9 +2539,8 @@ def gen_workshop_files(g, env, entries):
     if len(ids) > WORKSHOP_MAX_ITEMS:
         log(f"Mehr als {WORKSHOP_MAX_ITEMS} Addons aktiv, nur die ersten werden geladen.")
         ids = ids[:WORKSHOP_MAX_ITEMS]
-    kv = [f"// {GS_FILES_HEADER}", '"gameserver_stack"', "{"]
-    kv += [f'\t"{n}"\t{{ "wsid"\t"{i}" }}' for n, i in enumerate(ids, 1)]
-    kv.append("}")
+    main, _ = main_collection(env, entries)
+    native = {i for e in entries if e["id"] == main for i in e["items"]}
     ws = [f"-- {GS_FILES_HEADER}",
           "-- Spieler laden diese Workshop-Inhalte beim Beitreten herunter.",
           "for _, id in ipairs({" + ", ".join(f'"{i}"' for i in ids) + "}) do",
@@ -2460,7 +2573,7 @@ def gen_workshop_files(g, env, entries):
            "\t\tend",
            "\tend",
            "end)"]
-    return {"user.sh": USER_SH, "srcds_workshop_ids.txt": "\n".join(kv) + "\n",
+    return {"user.sh": USER_SH, "addons.txt": "".join(f"{i}\n" for i in ids if i not in native),
             f"{LUA_PREFIX}workshop.lua": "\n".join(ws) + "\n", f"{LUA_PREFIX}settings.lua": "\n".join(st) + "\n",
             f"{LUA_PREFIX}maps.lua": GMOD_MAPS_LUA}
 
@@ -2488,7 +2601,9 @@ def prepare_game_files(g, refresh=False):
                 changed = True
         if changed:
             save_workshop(name, entries)
-    for fn, content in gen_workshop_files(g, read_env(os.path.join(sdir, ".env")), entries).items():
+    env = read_env(os.path.join(sdir, ".env"))
+    update_workshop_params(sdir, env, entries)
+    for fn, content in gen_workshop_files(g, env, entries).items():
         write_file(os.path.join(sdir, GS_FILES, fn), content, 0o755 if fn.endswith(".sh") else 0o644)
     if "/opt/custom" not in (read_text(os.path.join(sdir, "docker-compose.yml")) or ""):
         log(f"Hinweis: Die docker-compose.yml von {name} ist älter und übernimmt Workshop und TTT-Einstellungen "
