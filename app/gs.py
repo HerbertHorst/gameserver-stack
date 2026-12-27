@@ -2999,7 +2999,11 @@ def cmd_template_update(args):
         trial["games"] = [new if x["name"] == args.name else x for x in trial["games"]]
         validate(trial)
 
-        backup = os.path.join(sdir, f".vorher-{time.strftime('%Y%m%d-%H%M%S')}")
+        base = backup = os.path.join(sdir, f".vorher-{time.strftime('%Y%m%d-%H%M%S')}")
+        n = 1
+        while os.path.exists(backup):   # zweimal in derselben Sekunde
+            n += 1
+            backup = f"{base}-{n}"
         os.makedirs(backup)
         for fn in ("docker-compose.yml", ".env"):
             if os.path.exists(os.path.join(sdir, fn)):
