@@ -37,6 +37,21 @@ WATCHER=$!
 OT=
 start_ot() { /usr/bin/OliveTin -configdir "$GS_DASHBOARD_DIR" & OT=$!; }
 stop_ot() { kill -TERM "$OT" 2>/dev/null; wait "$OT" 2>/dev/null; }
+# Aktionen sind Kindprozesse von OliveTin. Endet es vorher, reißt ihre Ausgabe ab, und docker compose bricht
+# mittendrin ab: der Spielserver ist dann angelegt, aber nicht gestartet. Deshalb warten, bis 3 s lang keine
+# Aktion läuft (so kommt auch ihre Antwort noch an), höchstens aber ACTION_WAIT Sekunden.
+ACTION_WAIT=900
+wait_actions() {
+  local end=$((SECONDS + ACTION_WAIT)) quiet=0
+  while [ "$quiet" -lt 3 ]; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      log "WARNUNG: Nach $ACTION_WAIT s läuft noch eine Aktion, das Dashboard startet trotzdem neu"
+      return
+    fi
+    sleep 1
+    if pgrep -P "$OT" >/dev/null; then quiet=0; else quiet=$((quiet + 1)); fi
+  done
+}
 shutdown() {
   log "Container wird gestoppt"
   "$PY" "$APP" disconnect-self
@@ -51,7 +66,7 @@ trap shutdown TERM INT
 start_ot
 while true; do
   if [ -f "$GS_DASHBOARD_DIR/.gs-restart" ]; then
-    sleep 3   # laufende Aktion (z.B. Passwort ändern) ihre Antwort ausliefern lassen
+    wait_actions
     log "Dashboard wird neu gestartet"
     stop_ot
     "$PY" "$APP" purge-sessions
