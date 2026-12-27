@@ -587,6 +587,12 @@ def test_ram_warning(watcher):
     assert not watcher.ram_status(s, (12 * gb, 16 * gb))[1]
     assert not watcher.ram_status(s, (13.2 * gb, 16 * gb))[1], "von unten warnt sie erst ab 85 %"
     assert watcher.ram_status(s, None) == ("-", "")
+    text, warning = watcher.ram_status(s, (15.5 * gb, 16 * gb), int(1.5 * gb))
+    assert text.endswith(", Swap 1.5 GB") and "Swap wird benutzt" in warning, (text, warning)
+    assert watcher.ram_status(s, (8 * gb, 16 * gb), 50 * 1024 ** 2) == ("8.0 von 16 GB (50\u00a0%)", ""), "kleine Mengen sind normal"
+    for code, out, want in ((0, b"1610612736\n", 1610612736), (1, b"", 0), (0, b"max", 0), (0, None, 0)):
+        fake = type("C", (), {"exec_run": lambda self, cmd, **kw: type("R", (), {"exit_code": code, "output": out})})()
+        assert watcher.swap_used(fake) == want, out
 
     # handle(): Werte landen in der Statusdatei, nach einem Abbruch wegen RAM steht der Grund dort
     class Api:

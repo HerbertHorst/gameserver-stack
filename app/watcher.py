@@ -77,6 +77,7 @@ def decide(state, now, running, started_at, answer, limit_s):
 
 
 RAM_WARN, RAM_CLEAR = 85, 80   # Prozent der RAM-Grenze: Warnung an bzw. wieder aus
+SWAP_WARN = 256 * 1024 ** 2    # kleine Mengen lagert der Kernel auch ohne Not aus
 OOM_TEXT = "Abgestürzt: RAM-Grenze erreicht. Bitte RAM-Grenze erhöhen"
 
 
@@ -95,7 +96,14 @@ def ram_usage(stats, host_total):
     return (max(0, used), limit) if limit else None
 
 
-def ram_status(state, usage):
+def swap_used(cont):
+    """Ausgelagerter Speicher eines Containers in Bytes (cgroup v2), 0 wenn unbekannt."""
+    r = cont.exec_run(["cat", "/sys/fs/cgroup/memory.swap.current"], stdout=True, stderr=False)
+    text = (r.output or b"")[:32].strip()
+    return int(text) if r.exit_code == 0 and text.isdigit() else 0
+
+
+def ram_status(state, usage, swap=0):
     """Texte für das Dashboard: (Auslastung, Warnung oder "")."""
     if usage is None:
         state.ram_high = False
@@ -105,15 +113,18 @@ def ram_status(state, usage):
     state.ram_high = pct >= (RAM_CLEAR if state.ram_high else RAM_WARN)
     text = f"{used / 1024 ** 3:.1f} von {round(limit / 1024 ** 3, 1):g} GB ({pct:.0f}\u00a0%)"
     warning = "⚠️ RAM fast voll. Bitte im Spiel speichern, dann neu starten oder die RAM-Grenze erhöhen."
+    if swap >= SWAP_WARN:
+        text += f", Swap {swap / 1024 ** 3:.1f} GB"
+        return text, "⚠️ RAM reichte nicht, Swap wird benutzt: Es kann laggen. Bitte im Spiel speichern, dann neu starten oder die RAM-Grenze erhöhen."
     return text, warning if state.ram_high else ""
 
 
-def host_ram_bytes():
-    """Arbeitsspeicher von Unraid (ein Container sieht den des Hosts), 0 wenn unbekannt."""
+def host_memory(key):
+    """Wert aus /proc/meminfo in Bytes (ein Container sieht den von Unraid), 0 wenn unbekannt."""
     with contextlib.suppress(OSError, ValueError, IndexError):
         with open("/proc/meminfo", encoding="ascii") as f:
             for line in f:
-                if line.startswith("MemTotal:"):
+                if line.startswith(key + ":"):
                     return int(line.split()[1]) * 1024
     return 0
 
@@ -357,12 +368,15 @@ def handle(client, game, state, now):
         data["StateText"] = "Wird gestoppt"
         write_entity(name, data, state, now)
         return
-    usage = None
+    usage, swap = None, 0
     if running:
         # one_shot: Docker antwortet sofort, statt für die CPU-Werte eine Sekunde zu messen
         with contextlib.suppress(Exception):
-            usage = ram_usage(client.api.stats(cont.id, stream=False, one_shot=True), host_ram_bytes())
-    data["Ram"], data["Warning"] = ram_status(state, usage)
+            usage = ram_usage(client.api.stats(cont.id, stream=False, one_shot=True), host_memory("MemTotal"))
+        if host_memory("SwapTotal"):
+            with contextlib.suppress(Exception):
+                swap = swap_used(cont)
+    data["Ram"], data["Warning"] = ram_status(state, usage, swap)
     has_query = (game.get("query") or {}).get("type") in QUERY_TYPES
     if running and not has_query:
         state.idle_since = None
