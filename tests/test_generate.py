@@ -1488,6 +1488,74 @@ def test_mc_query():
     print("Minecraft-Abfrage: ok")
 
 
+def test_entrypoint():
+    """Dashboard-Neustart wartet auf laufende Aktionen, sonst bricht docker compose mittendrin ab.
+    Die OliveTin-Attrappe liest die Ausgabe der Aktion über eine Pipe, wie das echte."""
+    import signal
+    import socket
+    base = tempfile.mkdtemp(prefix="entry-")
+    proc = None
+    try:
+        dash, app = os.path.join(base, "dash"), os.path.join(base, "app")
+        os.makedirs(dash)
+        os.makedirs(app)
+        files = {
+            "dash/config.yaml": "# gameserver-stack: generiert\n",
+            "app/watcher.py": "import time\ntime.sleep(600)\n",
+            "app/gs.py": f"""import os, sys
+if sys.argv[1] == "purge-sessions" and os.path.exists("{dash}/.gs-restart"):
+    os.unlink("{dash}/.gs-restart")
+""",
+            # Wie game.sh: erst die neue Konfiguration (Neustart anfordern), dann der Spielserver
+            "aktion.sh": f"""touch "{dash}/.gs-restart"
+for i in 1 2 3 4 5 6 7; do sleep 1; echo "Schritt $i"; done
+touch "{base}/fertig"
+""",
+            "OliveTin": f"""#!{sys.executable}
+import os, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, lambda *a: os._exit(0))
+with open("{base}/starts", "a") as f:
+    f.write("fertig\\n" if os.path.exists("{base}/fertig") else "offen\\n")
+if not os.path.exists("{base}/aktion"):
+    open("{base}/aktion", "w").close()
+    p = subprocess.Popen(["bash", "{base}/aktion.sh"], stdout=subprocess.PIPE)
+    p.stdout.read()
+    p.wait()
+time.sleep(600)
+""",
+        }
+        for name, text in files.items():
+            with open(os.path.join(base, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        os.chmod(os.path.join(base, "OliveTin"), 0o755)
+        script = read(REPO, "bin", "entrypoint.sh")
+        for old, new in (("/opt/gs/venv/bin/python", sys.executable), ("/opt/gs/app", app),
+                         ("/usr/bin/OliveTin", os.path.join(base, "OliveTin")),
+                         ("/var/run/docker.sock", os.path.join(base, "sock"))):
+            assert old in script, old
+            script = script.replace(old, new)
+        with open(os.path.join(base, "entrypoint.sh"), "w", encoding="utf-8") as f:
+            f.write(script)
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(os.path.join(base, "sock"))
+        with open(os.path.join(base, "log"), "w") as out:
+            proc = subprocess.Popen(["bash", os.path.join(base, "entrypoint.sh")], stdout=out, stderr=out,
+                                    env=dict(os.environ, STACK_ROOT=base, GS_DASHBOARD_DIR=dash),
+                                    start_new_session=True)
+        starts, end = os.path.join(base, "starts"), time.time() + 40
+        while time.time() < end and not (os.path.exists(starts) and len(read(starts).split()) >= 2):
+            time.sleep(0.2)
+        assert os.path.exists(starts), read(base, "log")
+        assert read(starts).split() == ["offen", "fertig"], \
+            f"erst die Aktion zu Ende, dann der Neustart: {read(starts).split()}\n{read(base, 'log')}"
+    finally:
+        if proc:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        shutil.rmtree(base)
+    print("Dashboard-Neustart wartet auf Aktionen: ok")
+
+
 def main():
     root = tempfile.mkdtemp(prefix="gsroot-")
     try:
@@ -1506,6 +1574,7 @@ def main():
         test_workshop(root, env)
         test_user_sh()
         test_game_sh(root)
+        test_entrypoint()
         print("Alle Tests bestanden")
     finally:
         shutil.rmtree(root)
